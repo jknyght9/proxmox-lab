@@ -92,7 +92,7 @@ resource "null_resource" "nas_acls" {
 
       echo "[+] Applying ACLs on $NAS_NAME ($NAS_ADDR)"
 
-      # AD workgroup for auto-prefixing group names (e.g. IOTVF\Lab-Admins)
+      # AD workgroup for auto-prefixing group names (e.g. MYLAB\Lab-Admins)
       # in NFSv4 dataset ACLs and share_acl entries. Empty = no prefixing.
       WORKGROUP='${var.ad_domain}'
 

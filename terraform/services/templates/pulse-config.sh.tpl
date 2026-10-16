@@ -102,8 +102,8 @@ fi
 if [ -n "$PVE_HOST" ]; then
   echo "[+] Reconciling Proxmox cluster ($PVE_HOST)..."
   # Pulse v6.4.5 requires a "name" on node create (else 400 "Name is required").
-  # Derive a stable, site-agnostic label from the DNS suffix (e.g. iotvf.lab ->
-  # iotvf-pve) rather than hardcoding a site value.
+  # Derive a stable, site-agnostic label from the DNS suffix (e.g. mylab.lan ->
+  # mylab-pve) rather than hardcoding a site value.
   PVE_NAME="$(echo "${dns_postfix}" | cut -d. -f1)-pve"
   PVE_BODY="$(jq -nc --arg h "$PVE_HOST" --arg n "$PVE_NAME" --arg tn "$PVE_TID" --arg tv "$PVE_BARE" \
     '{type:"pve",name:$n,host:$h,tokenName:$tn,tokenValue:$tv,verifySSL:false,monitorVMs:true,monitorContainers:true,monitorStorage:true,monitorBackups:true,enabled:true}')"

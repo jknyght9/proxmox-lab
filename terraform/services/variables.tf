@@ -27,6 +27,21 @@ variable "dns_postfix" {
   description = "Domain suffix for all services (e.g., mylab.lan)"
 }
 
+variable "infra_domain" {
+  type        = string
+  default     = ""
+  description = <<-EOT
+    Optional second domain for the operator/infrastructure plane, used during a
+    domain migration to dual-serve names ADDITIVELY alongside dns_postfix (the
+    old records are never removed). When set (e.g. "infra.example.net"), the
+    Proxmox node + round-robin "proxmox" A-records are emitted under it in
+    addition to dns_postfix. Empty disables it (no second-domain records).
+    Node records point directly at node IPs, so they need no cert/Traefik change;
+    infra SERVICE names behind Traefik require a matching wildcard cert + routers
+    before they resolve usefully over HTTPS.
+  EOT
+}
+
 variable "nomad_node_ips" {
   type        = map(string)
   description = "Map of Nomad node names to IPs (e.g., {nomad01 = \"10.1.50.114\"})"

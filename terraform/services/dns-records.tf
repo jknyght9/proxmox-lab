@@ -69,6 +69,13 @@ locals {
 
     # Proxmox round-robin alias
     [for name, ip in var.proxmox_node_ips : "${ip} proxmox proxmox.${var.dns_postfix}"],
+
+    # --- Domain migration (Phase 1): infra plane under var.infra_domain ---
+    # ADDITIVE and dual-serve — the dns_postfix records above are untouched.
+    # Node records only (direct-to-node, no cert/Traefik dependency). Infra
+    # SERVICE names under infra_domain come later, with a *.infra_domain cert.
+    var.infra_domain != "" ? [for name, ip in var.proxmox_node_ips : "${ip} ${name} ${name}.${var.infra_domain}"] : [],
+    var.infra_domain != "" ? [for name, ip in var.proxmox_node_ips : "${ip} proxmox proxmox.${var.infra_domain}"] : [],
   )
 
   # UniFi wants discrete A-records {key=fqdn, value=ip}. Derive them from the
