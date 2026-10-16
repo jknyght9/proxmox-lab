@@ -259,12 +259,29 @@ resource "null_resource" "unifi_dns_records" {
     destination = "/tmp/unifi-dns-reconcile.sh"
   }
 
+  # Deliver the API key by FILE, not by interpolating the sensitive var into
+  # the remote-exec command. Interpolating it inline makes Terraform mark the
+  # whole remote-exec output as sensitive and SUPPRESS it — which once hid a
+  # reconcile that silently created nothing and reported success. Passing it by
+  # file keeps the key out of the inline command, so the reconcile's stdout and
+  # any failure are visible in apply output.
+  provisioner "file" {
+    content     = var.unifi_api_key
+    destination = "/tmp/unifi-dns-apikey"
+  }
+
   provisioner "remote-exec" {
     inline = [
+      "chmod 600 /tmp/unifi-dns-apikey",
       "chmod +x /tmp/unifi-dns-reconcile.sh",
       "sudo mkdir -p /opt/unifi-dns-tf",
-      "UNIFI_API_KEY='${var.unifi_api_key}' sudo -E bash /tmp/unifi-dns-reconcile.sh",
-      "rm -f /tmp/unifi-dns-reconcile.sh",
+      # Key read from the file (no sensitive interpolation here → output visible).
+      "UNIFI_API_KEY=\"$(cat /tmp/unifi-dns-apikey)\" sudo -E bash /tmp/unifi-dns-reconcile.sh",
+      # Guard: the reconcile writes managed.json as its final step. If it is
+      # absent the run did NOT complete — fail loudly instead of passing a
+      # silent no-op off as success.
+      "sudo test -f /opt/unifi-dns-tf/managed.json || { echo '[!] reconcile did not write managed.json — failing'; exit 1; }",
+      "rm -f /tmp/unifi-dns-reconcile.sh /tmp/unifi-dns-apikey",
     ]
   }
 
