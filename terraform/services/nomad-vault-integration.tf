@@ -58,6 +58,24 @@ vault {
 }
 VAULTCONF
       sudo systemctl restart nomad
+
+      # Wait for the agent to serve its API again before returning. Without
+      # this, Terraform proceeds to the next nomad_job while the agent is
+      # still starting and the apply dies with
+      #   dial tcp <node>:4646: connect: connection refused
+      # (seen on nomad_job.csi_controller, which is scheduled right after).
+      # Resource completion is not the same as the service being ready.
+      for i in $(seq 1 90); do
+        if curl -sf --max-time 2 http://127.0.0.1:4646/v1/status/leader >/dev/null 2>&1; then
+          echo "[+] Nomad API back after $${i}s"
+          break
+        fi
+        sleep 1
+        if [ "$${i}" -eq 90 ]; then
+          echo '[!] Nomad API did not come back within 90s' >&2
+          exit 1
+        fi
+      done
       echo '[+] Nomad restarted with Vault address: ${local.vault_addr_for_nomad}'
       EOT
     ]
