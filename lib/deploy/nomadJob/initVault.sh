@@ -464,11 +464,43 @@ EOF
         labadmin@${VAULT_IP} "nomad job stop -purge vault 2>/dev/null || true" || true
       sleep 3
 
-      # Wipe Vault data and all service data that depends on Vault secrets
-      # (Authentik DB has bootstrap token/passwords baked in from old Vault)
-      doing "Wiping stale Vault and service data..."
-      ssh -o StrictHostKeyChecking=no -i "${ADMIN_KEY_PATH:-${SCRIPT_DIR}/crypto/labadmin}" \
-        labadmin@${VAULT_IP} "sudo rm -rf /srv/gluster/nomad-data/vault/* /srv/gluster/nomad-data/vault-tls/* /srv/gluster/nomad-data/authentik/postgres/* /srv/gluster/nomad-data/authentik/data/*" || true
+      # Wipe Vault's Raft state on EVERY Nomad node.
+      #
+      # Vault is a system job using integrated Raft with host bind mounts
+      # (/var/lib/vault-data, /var/lib/vault-tls per vault.nomad.hcl.tpl), not
+      # the CSI/NFS volumes the other services use — and definitely not the
+      # retired GlusterFS paths this used to target. Wiping one node is not
+      # enough: any surviving peer re-forms the old cluster, so Vault comes
+      # back initialized while its only unseal key has been deleted, which
+      # makes the data unrecoverable.
+      #
+      # This must succeed before the credentials file is discarded, so failures
+      # are fatal rather than swallowed with `|| true`.
+      local _vault_nodes _n _wipe_failed=0
+      _vault_nodes=$(awk '/nomad_vm_configs/,/^}/' "$SCRIPT_DIR/terraform/terraform.tfvars" 2>/dev/null \
+        | grep -oE '"nomad[0-9]+".*ip = "[^"]+"' \
+        | grep -oE 'ip = "[^"]+"' | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+')
+      [ -z "$_vault_nodes" ] && _vault_nodes="$VAULT_IP"
+
+      doing "Wiping stale Vault state on: $(echo $_vault_nodes | tr '\n' ' ')"
+      for _n in $_vault_nodes; do
+        if ssh -o StrictHostKeyChecking=no -o ConnectTimeout=8 \
+             -i "${ADMIN_KEY_PATH:-${SCRIPT_DIR}/crypto/labadmin}" "labadmin@${_n}" \
+             "sudo rm -rf /var/lib/vault-data/* /var/lib/vault-data/.[!.]* /var/lib/vault-tls/* 2>/dev/null; \
+              test -z \"\$(sudo ls -A /var/lib/vault-data 2>/dev/null)\""; then
+          info "  ${_n}: vault state cleared"
+        else
+          error "  ${_n}: could not clear /var/lib/vault-data"
+          _wipe_failed=1
+        fi
+      done
+      if [ "$_wipe_failed" != 0 ]; then
+        error "Refusing to continue: Vault state survives on at least one node."
+        error "It would come back initialized with no recoverable unseal key."
+        info  "  Fix: nomad job stop -purge vault, then on each Nomad VM:"
+        info  "       sudo rm -rf /var/lib/vault-data/* /var/lib/vault-tls/*"
+        return 1
+      fi
 
       # Clear stale Layer 2 state
       rm -f "${SCRIPT_DIR}/terraform/services/terraform.tfstate" "${SCRIPT_DIR}/terraform/services/terraform.tfstate.backup" 2>/dev/null || true
@@ -480,10 +512,25 @@ EOF
         -target=nomad_job.vault \
         -target=null_resource.vault_directories || { error "Failed to redeploy Vault"; return 1; }
 
-      # Wait for Vault to start
-      sleep 5
+      # Wait for Vault to come back AND confirm it is actually uninitialized
+      # before recursing. Recursing blindly is what turned this recovery into a
+      # loop: init on an already-initialized Vault just fails, every run.
+      doing "Waiting for Vault to come back uninitialized..."
+      local _i _init_state=""
+      for _i in $(seq 1 60); do
+        _init_state=$(curl -sk --connect-timeout 2 --max-time 4 \
+          "http://${VAULT_IP}:8200/v1/sys/seal-status" 2>/dev/null \
+          | jq -r '.initialized' 2>/dev/null)
+        [ "$_init_state" = "false" ] && break
+        sleep 2
+      done
+      if [ "$_init_state" != "false" ]; then
+        error "Vault still reports initialized=${_init_state:-unreachable} after the wipe"
+        error "Not retrying — a re-init would fail and the unseal key is already gone."
+        info  "  Check: nomad job status vault; and that /var/lib/vault-data is empty on every node"
+        return 1
+      fi
 
-      # Recurse — Vault should now be uninitialized
       doing "Retrying Vault initialization..."
       initAndUnsealVault "$VAULT_IP"
       return $?
