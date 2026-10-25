@@ -548,11 +548,18 @@ nomad job restart tailscale
 Two distinct mechanisms, often confused:
 
 **VM/LXC images → Proxmox Backup Server.** `resource_pool` in `bootstrap.yml`
-names a Proxmox resource pool that every guest this project creates joins
-(Terraform sets `pool_id`). `pve_backup` then creates a cluster backup job
-scoped to that pool. Because membership is declarative, a re-created guest
-rejoins and the job never silently loses one — which enumerating VMIDs could
-not guarantee, since IDs change between deployments.
+names a Proxmox resource pool that every guest this project creates joins.
+`pve_backup` then creates a cluster backup job scoped to that pool, so the job
+targets a stable pool rather than a VMID list that goes stale.
+
+Membership is applied by `ensurePoolMembership()` at the end of `deployAll`,
+NOT by the provider's per-guest `pool_id`. On a cloned guest the provider sets
+the pool during the clone and then PUTs it again, which Proxmox rejects with
+"VM <id> is already a pool member" (HTTP 500) — the guest ends up created, in
+the pool, and missing from Terraform state. Verified on bpg 0.106 with VMs
+905-907. The bash path reconciles instead: it adds only VMIDs that are not
+already members, and passes no `--allow-move`, so a guest deliberately placed
+in another pool is reported and left alone.
 
 ```yaml
 resource_pool: "proxmox-lab"
@@ -564,8 +571,9 @@ pve_backup:
   # retention: omit to inherit the storage's own prune policy (correct for PBS)
 ```
 
-The pool lives in `terraform/pool.tf`; the schedule in
-`lib/proxmox/backupJob.sh`, because a backup job is a cluster-level object
+The pool OBJECT lives in `terraform/pool.tf`; its MEMBERSHIP and the schedule
+both live in `lib/proxmox/backupJob.sh`, because a backup job is a
+cluster-level object
 (`/cluster/backup`) with no bpg provider resource. It is idempotent via a
 marker in the job comment, `enabled: false` removes a job it previously
 created, and purge removes it before the guests it targets disappear.
@@ -595,9 +603,11 @@ it. Before that, both pointed unconditionally at Pi-hole, which sent every
 query to a server holding none of the records whenever the UniFi backend was in
 use.
 
-The Pi-hole LXCs are still deployed either way — Layer 1 always builds them, and
-`terraform/main.tf` indexes `dns_main_nodes[0]` unconditionally, so an empty
-list breaks the plan. With `unifi` they simply are not the record target.
+With `unifi` the Pi-hole LXCs are NOT deployed: `local.deploy_dns` in
+`terraform/main.tf` gates `module "dns-main"` to `count = 0`, and every
+reference to `var.dns_main_nodes[0]` is guarded by a length check so an empty
+list still plans. Switching an existing `pihole` deployment to `unifi` therefore
+DESTROYS dns-01..03 on the next apply.
 
 The two writers differ in an important way: the Pi-hole writer sets
 `dns.hosts` wholesale (each apply REPLACES the array, so manual entries are
@@ -693,7 +703,7 @@ The complete purge (setup.sh option 10) removes all project resources:
 
 ### Backup Issues
 - **PBS job not running**: check the job exists and is enabled — `pvesh get /cluster/backup`; the managed one carries `managed-by:proxmox-lab` in its comment
-- **Job targets nothing**: confirm the pool has members — `pvesh get /pools/<resource_pool>`; guests join via `pool_id`, so a guest created outside this project needs adding by hand
+- **Job targets nothing**: confirm the pool has members — `pvesh get /pools/<resource_pool>`; `ensurePoolMembership()` only walks the VMID ranges in `lib/constants.sh`, so a guest outside those ranges (a NAS VM, say) needs adding by hand: `pvesh set /pools/<resource_pool> --vms <vmid> --allow-move 1`
 - **Invalid schedule**: PBS and PVE take systemd calendar events. `01:00` and `sat 02:00` are valid; `daily 01:00` is rejected
 - **Storage missing**: `pvesm status --storage <id>` must list it with `content=backup`
 - **ZFS snapshots (service data)**: verify on the NAS, not in PVE — `storage.snapshots` drives these
