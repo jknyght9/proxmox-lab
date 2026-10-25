@@ -309,3 +309,32 @@ variable "resource_pool" {
   description = "Proxmox resource pool for all guests this project creates. Empty disables pool management."
   default     = ""
 }
+
+# =============================================================================
+# DNS backend — one knob for "what gets deployed" and "where records go"
+#
+# "pihole" (default) deploys the Pi-hole LXCs and writes records to them.
+# "unifi" deploys neither: records are reconciled against the UniFi controller
+# by Layer 2, and nothing in Layer 1 needs to exist for DNS.
+#
+# Layer 2 derives dns_backends and deploy_unifi_dns from the same value, and
+# setup.sh's _labResolverTarget() uses it to decide what the hosts resolve
+# against, so the three can no longer disagree.
+# =============================================================================
+
+variable "dns_backend" {
+  type        = string
+  description = "Where the lab's DNS records live: \"pihole\" (deploys the DNS LXCs) or \"unifi\" (controller, no LXCs)."
+  default     = "pihole"
+
+  validation {
+    condition     = contains(["pihole", "unifi"], var.dns_backend)
+    error_message = "dns_backend must be \"pihole\" or \"unifi\"."
+  }
+}
+
+variable "network_cidr" {
+  type        = string
+  description = "Guest network CIDR, e.g. 10.1.50.0/24. Supplies the prefix length that LXC/VM addresses are built with."
+  default     = ""
+}

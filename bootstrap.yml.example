@@ -49,8 +49,16 @@ dns_suffix: "mylab.lan"        # Domain suffix for all services
 # UniFi writer is scoped — it tracks what it created and prunes only that, so
 # manual controller records survive.
 #
-# The Pi-hole LXCs are deployed either way; with "unifi" they are simply not the
-# record target.
+# It is a single knob — it decides WHAT GETS DEPLOYED as well as where records
+# go, so the two can no longer disagree:
+#
+#   pihole  -> deploys the DNS LXCs (910-912), writes records to them, and points
+#              the hosts at the Pi-hole VIP / dns-01
+#   unifi   -> deploys NO DNS LXCs, deploys the unifi-dns reconciler job instead,
+#              writes records to the controller, and points the hosts at
+#              network.dns (else network.gateway)
+#
+# "unifi" requires unifi_address + unifi_api_key below.
 # dns_backend: "pihole"
 
 # Storage configuration:

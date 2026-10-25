@@ -1024,7 +1024,12 @@ proxmox_api_token = "${BPG_API_TOKEN}"
 # Target node (primary)
 proxmox_target_node = "${PRIMARY_NODE}"
 
+# DNS backend — single knob: "pihole" deploys the DNS LXCs and receives the
+# records; "unifi" deploys neither and reconciles against the controller.
+dns_backend = "$(yq -r '.dns_backend // "pihole"' "${SCRIPT_DIR}/bootstrap.yml" 2>/dev/null | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+
 # Network
+network_cidr             = "${NETWORK_CIDR}"
 network_gateway_address  = "${NETWORK_GATEWAY}"
 network_interface_bridge  = "${NETWORK_BRIDGE}"
 bootstrap_dns            = "${NETWORK_GATEWAY}"

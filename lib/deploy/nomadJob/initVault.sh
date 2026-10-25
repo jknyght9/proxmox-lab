@@ -210,7 +210,18 @@ function writeServicesTfvars() {
   # only storage backend — default "true" so a regen never silently drops it to
   # the variable default (false) and plans a teardown of all stateful volumes.
   PREV_DEPLOY_CSI=$(_preserve_bool       "deploy_csi"         "true")
-  PREV_DEPLOY_UNIFI_DNS=$(_preserve_bool "deploy_unifi_dns"   "false")
+  # deploy_unifi_dns follows dns_backend rather than being set independently:
+  # the unifi backend needs the reconciler job, the pihole backend must not get
+  # it. Keeping them separate is how a deploy ended up building Pi-hole LXCs
+  # while writing records to the controller.
+  local _dns_backend_early
+  _dns_backend_early=$(yq -r '.dns_backend // "pihole"' "${SCRIPT_DIR}/bootstrap.yml" 2>/dev/null \
+    | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+  if [ "$_dns_backend_early" = "unifi" ]; then
+    PREV_DEPLOY_UNIFI_DNS=true
+  else
+    PREV_DEPLOY_UNIFI_DNS=$(_preserve_bool "deploy_unifi_dns"   "false")
+  fi
   PREV_DEPLOY_PULSE=$(_preserve_bool     "deploy_pulse"       "false")
   PREV_DEPLOY_FORGEJO=$(_preserve_bool   "deploy_forgejo"     "false")
   PREV_DEPLOY_KANEO=$(_preserve_bool     "deploy_kaneo"       "false")

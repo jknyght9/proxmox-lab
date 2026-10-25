@@ -10,7 +10,7 @@ output "nomad_master" {
 
 output "dns_ips" {
   description = "Pi-hole DNS container IPs"
-  value       = try({ for k, v in module.dns-main.dns-hosts : k => v.ip }, {})
+  value       = try({ for k, v in module.dns-main[0].dns-hosts : k => v.ip }, {})
 }
 
 output "vault_address" {
