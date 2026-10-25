@@ -430,8 +430,11 @@ resource "nomad_job" "profile_reconciler" {
 # See plans/serene-brewing-cray.md for migration arc.
 
 resource "nomad_job" "csi_controller" {
-  count      = var.deploy_csi ? 1 : 0
-  depends_on = [null_resource.nas_share]
+  count = var.deploy_csi ? 1 : 0
+  # nomad_vault_config restarts the Nomad agents. Without this edge Terraform
+  # applies this job in parallel with that restart and fails with
+  #   dial tcp <node>:4646: connect: connection refused
+  depends_on = [null_resource.nas_share, null_resource.nomad_vault_config]
 
   jobspec = templatefile("${path.module}/templates/csi-controller.nomad.hcl.tpl", {
     csi_driver_nfs_version = var.csi_driver_nfs_version
@@ -441,7 +444,7 @@ resource "nomad_job" "csi_controller" {
 
 resource "nomad_job" "csi_node" {
   count      = var.deploy_csi ? 1 : 0
-  depends_on = [nomad_job.csi_controller]
+  depends_on = [nomad_job.csi_controller, null_resource.nomad_vault_config]
 
   jobspec = templatefile("${path.module}/templates/csi-node.nomad.hcl.tpl", {
     csi_driver_nfs_version = var.csi_driver_nfs_version

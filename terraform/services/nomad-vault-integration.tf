@@ -21,7 +21,21 @@ locals {
   # write HA is unaffected. The tradeoff versus the Traefik-fronted name is
   # that a node whose own Vault alloc is down cannot issue tokens to its own
   # workloads, instead of transparently borrowing a surviving peer.
-  vault_addr_for_nomad = "https://localhost:8200"
+  # Scheme follows what Vault is actually serving, not what it will serve later.
+  #
+  # Vault bootstraps in two phases: the first deploy runs tls_disable=true and
+  # answers plain HTTP, and only a later Layer 1 apply flips it to HTTPS. But
+  # that flip happens AFTER Layer 2 — and Traefik is deployed IN Layer 2 with a
+  # vault{} stanza, so Nomad needs a working Vault fingerprint before the flip
+  # has happened. Hardcoding https:// made that unsatisfiable: Traefik's
+  # evaluation sat in monitoring_evaluation until the provider timed out at 5m,
+  # which failed Layer 2, which meant the TLS flip never ran — a deadlock.
+  #
+  # var.vault_address comes from vault.auto.tfvars, written by initVault.sh with
+  # the scheme Vault is currently on, so this tracks reality on both passes: http
+  # on the first, https once the flip has happened and Layer 2 re-applies.
+  vault_scheme         = startswith(var.vault_address, "https://") ? "https" : "http"
+  vault_addr_for_nomad = "${local.vault_scheme}://localhost:8200"
 }
 
 resource "null_resource" "nomad_vault_config" {
