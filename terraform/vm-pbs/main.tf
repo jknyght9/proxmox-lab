@@ -271,11 +271,63 @@ resource "null_resource" "pbs_iscsi" {
 }
 
 # =============================================================================
+# Install Proxmox Backup Server from the no-subscription repo. The Debian base
+# template ships without PBS, so we add the repo + release key and install
+# proxmox-backup-server in-guest. Idempotent (skipped once installed), so it is
+# also correct on an HA recreate.
+# =============================================================================
+resource "null_resource" "pbs_install" {
+  for_each   = length(var.iscsi_target_iqn) > 0 ? var.vm_configs : {}
+  depends_on = [proxmox_virtual_environment_vm.pbs]
+
+  triggers = {
+    vm_id = each.value.vm_id
+  }
+
+  connection {
+    type        = "ssh"
+    host        = each.value.ip
+    user        = "labadmin"
+    private_key = file(var.ssh_admin_private_key_file)
+  }
+
+  provisioner "remote-exec" {
+    inline = [
+      <<-EOT
+      #!/bin/bash
+      set -euo pipefail
+      sudo cloud-init status --wait || true
+
+      if sudo sh -c 'command -v proxmox-backup-manager' >/dev/null 2>&1; then
+        echo '[+] PBS already installed'
+      else
+        echo '[+] Installing Proxmox Backup Server (no-subscription repo)'
+        CODENAME=$(. /etc/os-release && echo "$VERSION_CODENAME")
+        # Belt-and-suspenders: enterprise repos 401 without a subscription key.
+        sudo rm -f /etc/apt/sources.list.d/pbs-enterprise.list /etc/apt/sources.list.d/pve-enterprise.list
+        echo "deb http://download.proxmox.com/debian/pbs $CODENAME pbs-no-subscription" \
+          | sudo tee /etc/apt/sources.list.d/pbs-no-subscription.list >/dev/null
+        sudo curl -fsSL "https://enterprise.proxmox.com/debian/proxmox-release-$CODENAME.gpg" \
+          -o "/etc/apt/trusted.gpg.d/proxmox-release-$CODENAME.gpg"
+        sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq proxmox-backup-server
+      fi
+
+      sudo systemctl enable --now proxmox-backup proxmox-backup-proxy >/dev/null 2>&1 || true
+      sudo sh -c 'command -v proxmox-backup-manager' >/dev/null 2>&1 \
+        || { echo '[!] PBS install failed'; exit 1; }
+      echo '[+] PBS installed'
+      EOT
+    ]
+  }
+}
+
+# =============================================================================
 # PBS datastore on the mounted LUN + GC/prune schedule.
 # =============================================================================
 resource "null_resource" "pbs_datastore" {
   for_each   = length(var.iscsi_target_iqn) > 0 ? var.vm_configs : {}
-  depends_on = [null_resource.pbs_iscsi]
+  depends_on = [null_resource.pbs_iscsi, null_resource.pbs_install]
 
   triggers = {
     name  = var.datastore_name
@@ -299,8 +351,10 @@ resource "null_resource" "pbs_datastore" {
       set -euo pipefail
       sudo cloud-init status --wait || true
       echo '[+] Waiting for proxmox-backup-manager...'
-      for i in $(seq 1 60); do command -v proxmox-backup-manager >/dev/null 2>&1 && break; sleep 5; done
-      command -v proxmox-backup-manager >/dev/null 2>&1 || { echo "[!] PBS not installed"; exit 1; }
+      # PBS binaries live in /usr/sbin, absent from the unprivileged login
+      # PATH, so probe through sudo (its secure_path has /usr/sbin).
+      for i in $(seq 1 60); do sudo sh -c 'command -v proxmox-backup-manager' >/dev/null 2>&1 && break; sleep 5; done
+      sudo sh -c 'command -v proxmox-backup-manager' >/dev/null 2>&1 || { echo "[!] PBS not installed"; exit 1; }
 
       NAME='${var.datastore_name}'
       MOUNT='${var.datastore_mount}'
