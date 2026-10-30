@@ -199,7 +199,7 @@ module "pbs" {
   proxmox_endpoint  = var.proxmox_endpoint
   proxmox_bridge    = var.network_interface_bridge
   node_ip_map       = local.node_ip_map
-  template_node     = var.proxmox_target_node
+  template_node     = var.pbs_template_node != "" ? var.pbs_template_node : var.proxmox_target_node
   network_gateway   = var.network_gateway_address
   network_cidr_bits = split("/", var.dns_main_nodes[0].ip)[1]
   vm_configs        = var.pbs_vm_configs

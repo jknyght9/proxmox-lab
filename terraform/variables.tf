@@ -391,3 +391,9 @@ variable "pbs_ha_group_nodes" {
   description = "PVE node names the PBS HA group may run on (optionally 'node:priority'). Required when deploy_pbs and pbs_ha_enabled."
   default     = []
 }
+
+variable "pbs_template_node" {
+  type        = string
+  description = "PVE node that holds the Debian base template to clone for PBS. Empty = use proxmox_target_node."
+  default     = ""
+}
