@@ -28,6 +28,9 @@ resource "nomad_job" "traefik" {
     acme_email         = var.traefik_acme_email
     acme_ca_server     = local.acme_ca_server
     acme_dns_resolvers = var.traefik_acme_dns_resolvers
+
+    # Open the git-SSH TCP entrypoint (:2222) only when Forgejo is deployed.
+    forgejo_enabled = var.deploy_forgejo
   })
   detach = false
 }
