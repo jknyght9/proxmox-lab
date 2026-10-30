@@ -16,14 +16,14 @@ locals {
 module "nomad" {
   source = "./vm-nomad"
 
-  dns_postfix      = var.dns_postfix
-  dns_primary_ip   = var.dns_primary_ipv4
-  proxmox_endpoint = var.proxmox_endpoint
-  proxmox_bridge   = var.network_interface_bridge
-  node_ip_map      = local.node_ip_map
-  vm_storage       = var.vm_storage
-  template_node    = var.proxmox_target_node
-  network_gateway  = var.network_gateway_address
+  dns_postfix       = var.dns_postfix
+  dns_primary_ip    = var.dns_primary_ipv4
+  proxmox_endpoint  = var.proxmox_endpoint
+  proxmox_bridge    = var.network_interface_bridge
+  node_ip_map       = local.node_ip_map
+  vm_storage        = var.vm_storage
+  template_node     = var.proxmox_target_node
+  network_gateway   = var.network_gateway_address
   network_cidr_bits = split("/", var.dns_main_nodes[0].ip)[1]
   vm_configs        = var.nomad_vm_configs
 
@@ -100,20 +100,20 @@ resource "nomad_job" "vault" {
 module "dns-main" {
   source = "./lxc-pihole"
 
-  cluster_name   = "main"
-  nodes          = local.effective_dns_main_nodes
-  network_bridge = var.network_interface_bridge
-  storage        = var.lxc_storage
-  ostemplate     = var.lxc_ostemplate
-  admin_password = local.vault_configured ? data.vault_kv_secret_v2.pihole[0].data["admin_password"] : "vault-not-configured"
-  root_password  = local.vault_configured ? data.vault_kv_secret_v2.pihole[0].data["root_password"] : "vault-not-configured"
-  vmid_start     = 910
-  is_sdn_network = false
+  cluster_name     = "main"
+  nodes            = local.effective_dns_main_nodes
+  network_bridge   = var.network_interface_bridge
+  storage          = var.lxc_storage
+  ostemplate       = var.lxc_ostemplate
+  admin_password   = local.vault_configured ? data.vault_kv_secret_v2.pihole[0].data["admin_password"] : "vault-not-configured"
+  root_password    = local.vault_configured ? data.vault_kv_secret_v2.pihole[0].data["root_password"] : "vault-not-configured"
+  vmid_start       = 910
+  is_sdn_network   = false
   proxmox_ssh_host = local.proxmox_api_host
-  node_ip_map    = local.node_ip_map
-  dns_zone       = var.dns_postfix
-  bootstrap_dns  = var.bootstrap_dns
-  dns_use_dot    = var.dns_use_dot
+  node_ip_map      = local.node_ip_map
+  dns_zone         = var.dns_postfix
+  bootstrap_dns    = var.bootstrap_dns
+  dns_use_dot      = var.dns_use_dot
 
   ssh_enterprise_private_key_file = var.ssh_enterprise_private_key_file
   ssh_admin_public_key_file       = var.ssh_admin_public_key_file
@@ -134,16 +134,16 @@ module "kasm" {
   count  = var.deploy_kasm ? 1 : 0
   source = "./vm-kasm"
 
-  dns_postfix        = var.dns_postfix
-  dns_primary_ip     = var.dns_primary_ipv4
-  proxmox_endpoint   = var.proxmox_endpoint
-  proxmox_bridge     = var.network_interface_bridge
-  node_ip_map        = local.node_ip_map
-  vm_storage         = var.vm_storage
-  template_node      = var.proxmox_target_node
-  network_gateway    = var.network_gateway_address
-  network_cidr_bits  = split("/", var.dns_main_nodes[0].ip)[1]
-  vm_configs         = var.kasm_vm_configs
+  dns_postfix         = var.dns_postfix
+  dns_primary_ip      = var.dns_primary_ipv4
+  proxmox_endpoint    = var.proxmox_endpoint
+  proxmox_bridge      = var.network_interface_bridge
+  node_ip_map         = local.node_ip_map
+  vm_storage          = var.vm_storage
+  template_node       = var.proxmox_target_node
+  network_gateway     = var.network_gateway_address
+  network_cidr_bits   = split("/", var.dns_main_nodes[0].ip)[1]
+  vm_configs          = var.kasm_vm_configs
   kasm_admin_password = local.vault_configured ? data.vault_kv_secret_v2.kasm[0].data["admin_password"] : "vault-not-configured"
 
   ssh_enterprise_private_key_file = var.ssh_enterprise_private_key_file
@@ -174,6 +174,45 @@ module "builder" {
   # module's runner provisioner refuses to register without them.
   runner_registration_token = try(data.vault_kv_secret_v2.forgejo_runner[0].data["registration_token"], "")
   root_ca_pem               = try(data.vault_generic_secret.pki_root_ca[0].data["certificate"], "")
+
+  ssh_enterprise_private_key_file = var.ssh_enterprise_private_key_file
+  ssh_admin_public_key_file       = var.ssh_admin_public_key_file
+  ssh_admin_private_key_file      = replace(var.ssh_admin_public_key_file, ".pub", "")
+}
+
+# =============================================================================
+# Proxmox Backup Server (full VM, HA; cloned from the Debian base template)
+#
+# Root disk on cluster-shared storage (Ceph) so HA can relocate it; the
+# backup datastore is a TrueNAS iSCSI LUN attached in-guest via open-iscsi.
+# Register the resulting PBS datastore as a PVE storage (content=backup) named
+# by pve_backup.storage so lib/proxmox/backupJob.sh can target it — see the
+# module README / operator steps.
+# =============================================================================
+
+module "pbs" {
+  count  = var.deploy_pbs ? 1 : 0
+  source = "./vm-pbs"
+
+  dns_postfix       = var.dns_postfix
+  dns_primary_ip    = var.dns_primary_ipv4
+  proxmox_endpoint  = var.proxmox_endpoint
+  proxmox_bridge    = var.network_interface_bridge
+  node_ip_map       = local.node_ip_map
+  template_node     = var.proxmox_target_node
+  network_gateway   = var.network_gateway_address
+  network_cidr_bits = split("/", var.dns_main_nodes[0].ip)[1]
+  vm_configs        = var.pbs_vm_configs
+
+  iscsi_portal        = var.pbs_iscsi_portal
+  iscsi_target_iqn    = var.pbs_iscsi_target_iqn
+  iscsi_lun           = var.pbs_iscsi_lun
+  iscsi_chap_user     = var.pbs_iscsi_chap_user
+  iscsi_chap_password = var.pbs_iscsi_chap_password
+  datastore_name      = var.pbs_datastore_name
+
+  ha_enabled     = var.pbs_ha_enabled
+  ha_group_nodes = var.pbs_ha_group_nodes
 
   ssh_enterprise_private_key_file = var.ssh_enterprise_private_key_file
   ssh_admin_public_key_file       = var.ssh_admin_public_key_file

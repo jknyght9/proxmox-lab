@@ -1,0 +1,370 @@
+locals {
+  proxmox_api_host = regex("^https?://([^:/]+)", var.proxmox_endpoint)[0]
+
+  # iSCSI portal normalized to host:port for the by-path device name.
+  iscsi_portal = length(regexall(":", var.iscsi_portal)) > 0 ? var.iscsi_portal : "${var.iscsi_portal}:3260"
+
+  ha_nodes_csv = join(",", var.ha_group_nodes)
+}
+
+# Render cloud-init user data
+resource "local_file" "pbs_user_data" {
+  for_each = var.vm_configs
+  filename = "${path.module}/rendered/${each.value.name}-user-data.yml"
+  content = templatefile("${path.module}/cloudinit/pbs-user-data.tmpl", {
+    hostname            = each.value.name
+    ssh_authorized_keys = file(var.ssh_admin_public_key_file)
+  })
+}
+
+# Upload the cloud-init snippet to the target node
+resource "null_resource" "upload_snippet" {
+  for_each   = var.vm_configs
+  depends_on = [local_file.pbs_user_data]
+
+  triggers = {
+    sha = sha256(local_file.pbs_user_data[each.key].content)
+  }
+
+  connection {
+    type        = "ssh"
+    host        = lookup(var.node_ip_map, each.value.target_node, local.proxmox_api_host)
+    user        = "root"
+    private_key = file(var.ssh_enterprise_private_key_file)
+  }
+
+  provisioner "remote-exec" {
+    inline = ["mkdir -p /var/lib/vz/snippets"]
+  }
+  provisioner "file" {
+    source      = local_file.pbs_user_data[each.key].filename
+    destination = "/var/lib/vz/snippets/${each.value.name}-user-data.yml"
+  }
+}
+
+# PBS VM — cloned from the Debian base template. Root disk on cluster-shared
+# (Ceph) storage so HA can relocate it; the backup datastore is a separate
+# iSCSI LUN attached in-guest (null_resource.pbs_iscsi below).
+resource "proxmox_virtual_environment_vm" "pbs" {
+  for_each   = var.vm_configs
+  depends_on = [null_resource.upload_snippet]
+
+  vm_id     = each.value.vm_id
+  name      = each.value.name
+  node_name = each.value.target_node
+  on_boot   = true
+  tags      = ["terraform", "infra", "vm", "pbs"]
+
+  clone {
+    vm_id     = var.pbs_template_vm_id
+    node_name = var.template_node
+  }
+
+  agent {
+    enabled = true
+  }
+
+  cpu {
+    sockets = each.value.sockets
+    cores   = each.value.cores
+    type    = each.value.cpu_type
+  }
+
+  memory {
+    dedicated = each.value.memory
+  }
+
+  disk {
+    interface    = "scsi0"
+    size         = tonumber(replace(each.value.disk_size, "G", ""))
+    datastore_id = each.value.target_storage
+  }
+
+  network_device {
+    bridge = var.proxmox_bridge
+    model  = "virtio"
+  }
+
+  initialization {
+    user_account {
+      username = "labadmin"
+      keys     = [trimspace(file(var.ssh_admin_public_key_file))]
+    }
+    ip_config {
+      ipv4 {
+        address = "${each.value.ip}/${var.network_cidr_bits}"
+        gateway = var.network_gateway
+      }
+    }
+    dns {
+      # Gateway DNS for first boot (apt/repo); switched to internal DNS by
+      # null_resource.pbs_dns_switch after the datastore is up.
+      servers = [var.network_gateway]
+      domain  = var.dns_postfix
+    }
+    user_data_file_id = "local:snippets/${each.value.name}-user-data.yml"
+  }
+
+  lifecycle {
+    ignore_changes = [
+      clone,        # cloned VMs can't be re-cloned
+      disk[0].size, # don't resize the root disk on later applies
+    ]
+  }
+}
+
+# =============================================================================
+# In-guest iSCSI attach — log into the TrueNAS target, format the LUN once,
+# and mount it at the datastore path. The LUN is single-writer, so when HA
+# relocates the VM the session re-establishes on the new node and the same
+# block device follows the guest (no PVE-level multi-attach of the raw LUN).
+# =============================================================================
+resource "null_resource" "pbs_iscsi" {
+  for_each   = length(var.iscsi_target_iqn) > 0 ? var.vm_configs : {}
+  depends_on = [proxmox_virtual_environment_vm.pbs]
+
+  triggers = {
+    portal = local.iscsi_portal
+    iqn    = var.iscsi_target_iqn
+    lun    = var.iscsi_lun
+    mount  = var.datastore_mount
+    fs     = var.datastore_fs
+    chap   = var.iscsi_chap_user
+  }
+
+  connection {
+    type        = "ssh"
+    host        = each.value.ip
+    user        = "labadmin"
+    private_key = file(var.ssh_admin_private_key_file)
+  }
+
+  provisioner "remote-exec" {
+    inline = [
+      <<-EOT
+      set -euo pipefail
+      echo '[+] Waiting for cloud-init (open-iscsi install) to finish...'
+      sudo cloud-init status --wait || true
+
+      PORTAL='${local.iscsi_portal}'
+      IQN='${var.iscsi_target_iqn}'
+      LUN='${var.iscsi_lun}'
+      MOUNT='${var.datastore_mount}'
+      FS='${var.datastore_fs}'
+
+      echo "[+] iSCSI discovery against $PORTAL"
+      sudo iscsiadm -m discovery -t sendtargets -p "$PORTAL" >/dev/null || true
+
+      %{if var.iscsi_chap_user != ""~}
+      sudo iscsiadm -m node -T "$IQN" -p "$PORTAL" --op update -n node.session.auth.authmethod -v CHAP
+      sudo iscsiadm -m node -T "$IQN" -p "$PORTAL" --op update -n node.session.auth.username -v '${var.iscsi_chap_user}'
+      sudo iscsiadm -m node -T "$IQN" -p "$PORTAL" --op update -n node.session.auth.password -v '${var.iscsi_chap_password}'
+      %{endif~}
+
+      sudo iscsiadm -m node -T "$IQN" -p "$PORTAL" --op update -n node.startup -v automatic
+      sudo iscsiadm -m node -T "$IQN" -p "$PORTAL" --login 2>/dev/null || sudo iscsiadm -m session | grep -q "$IQN"
+
+      BP="/dev/disk/by-path/ip-$PORTAL-iscsi-$IQN-lun-$LUN"
+      echo "[+] Waiting for block device $BP"
+      for i in $(seq 1 30); do
+        [ -e "$BP" ] && break
+        sudo iscsiadm -m node -T "$IQN" -p "$PORTAL" --rescan >/dev/null 2>&1 || true
+        sleep 2
+      done
+      [ -e "$BP" ] || { echo "[!] LUN device never appeared"; exit 1; }
+      DEV=$(readlink -f "$BP")
+      echo "[+] LUN device: $DEV"
+
+      if ! sudo blkid "$DEV" >/dev/null 2>&1; then
+        echo "[+] Formatting $DEV as $FS (first-time only)"
+        sudo mkfs."$FS" -f "$DEV" 2>/dev/null || sudo mkfs."$FS" "$DEV"
+      fi
+      UUID=$(sudo blkid -s UUID -o value "$DEV")
+
+      sudo mkdir -p "$MOUNT"
+      # Idempotent fstab entry keyed by UUID, mounted after the network/iSCSI.
+      sudo sed -i "\#[[:space:]]$MOUNT[[:space:]]#d" /etc/fstab
+      echo "UUID=$UUID $MOUNT $FS _netdev,nofail,x-systemd.requires=iscsi.service 0 0" | sudo tee -a /etc/fstab >/dev/null
+      sudo systemctl daemon-reload
+      mountpoint -q "$MOUNT" || sudo mount "$MOUNT"
+      echo "[+] Datastore LUN mounted at $MOUNT"
+      df -h "$MOUNT"
+      EOT
+    ]
+  }
+}
+
+# =============================================================================
+# PBS datastore on the mounted LUN + GC/prune schedule.
+# =============================================================================
+resource "null_resource" "pbs_datastore" {
+  for_each   = length(var.iscsi_target_iqn) > 0 ? var.vm_configs : {}
+  depends_on = [null_resource.pbs_iscsi]
+
+  triggers = {
+    name  = var.datastore_name
+    mount = var.datastore_mount
+    gc    = var.datastore_gc_schedule
+    prune = var.prune_schedule
+    keep  = jsonencode(var.prune_keep)
+  }
+
+  connection {
+    type        = "ssh"
+    host        = each.value.ip
+    user        = "labadmin"
+    private_key = file(var.ssh_admin_private_key_file)
+  }
+
+  provisioner "remote-exec" {
+    inline = [
+      <<-EOT
+      set -euo pipefail
+      sudo cloud-init status --wait || true
+      echo '[+] Waiting for proxmox-backup-manager...'
+      for i in $(seq 1 60); do command -v proxmox-backup-manager >/dev/null 2>&1 && break; sleep 5; done
+      command -v proxmox-backup-manager >/dev/null 2>&1 || { echo "[!] PBS not installed"; exit 1; }
+
+      NAME='${var.datastore_name}'
+      MOUNT='${var.datastore_mount}'
+      mountpoint -q "$MOUNT" || { echo "[!] $MOUNT not mounted"; exit 1; }
+
+      if ! sudo proxmox-backup-manager datastore list --output-format json 2>/dev/null \
+            | jq -e --arg n "$NAME" '.[]|select(.name==$n)' >/dev/null 2>&1; then
+        echo "[+] Creating PBS datastore $NAME at $MOUNT"
+        sudo proxmox-backup-manager datastore create "$NAME" "$MOUNT"
+      else
+        echo "[+] PBS datastore $NAME already exists"
+      fi
+
+      sudo proxmox-backup-manager datastore update "$NAME" --gc-schedule '${var.datastore_gc_schedule}' || true
+
+      # Prune job (CLI shape varies across PBS releases; best-effort).
+      if ! sudo proxmox-backup-manager prune-job list --output-format json 2>/dev/null \
+            | jq -e --arg d "$NAME" '.[]|select(.store==$d)' >/dev/null 2>&1; then
+        sudo proxmox-backup-manager prune-job create "pbs-$NAME-prune" \
+          --store "$NAME" --schedule '${var.prune_schedule}' \
+          --keep-last ${coalesce(var.prune_keep.last, 3)} \
+          --keep-daily ${coalesce(var.prune_keep.daily, 14)} \
+          --keep-weekly ${coalesce(var.prune_keep.weekly, 6)} \
+          --keep-monthly ${coalesce(var.prune_keep.monthly, 6)} \
+          || echo "[!] prune-job create skipped — set it in the PBS UI if your version differs"
+      fi
+      echo "[+] PBS datastore ready: $NAME"
+      EOT
+    ]
+  }
+}
+
+# Switch the PBS VM to internal DNS once it is up (optional).
+resource "null_resource" "pbs_dns_switch" {
+  for_each   = var.dns_primary_ip != "" ? var.vm_configs : {}
+  depends_on = [null_resource.pbs_datastore]
+
+  triggers = {
+    dns = var.dns_primary_ip
+  }
+
+  connection {
+    type        = "ssh"
+    host        = each.value.ip
+    user        = "labadmin"
+    private_key = file(var.ssh_admin_private_key_file)
+  }
+
+  provisioner "file" {
+    content     = <<-NETPLAN
+      network:
+        version: 2
+        ethernets:
+          eth0:
+            nameservers:
+              addresses: [${var.dns_primary_ip}, ${var.network_gateway}]
+              search: [${var.dns_postfix}]
+    NETPLAN
+    destination = "/tmp/99-internal-dns.yaml"
+  }
+
+  provisioner "remote-exec" {
+    inline = [
+      "if [ -d /etc/netplan ]; then sudo install -m 600 -o root -g root /tmp/99-internal-dns.yaml /etc/netplan/99-internal-dns.yaml && sudo netplan apply; else echo 'nameserver ${var.dns_primary_ip}' | sudo tee /etc/resolv.conf >/dev/null; fi",
+      "rm -f /tmp/99-internal-dns.yaml",
+      "echo '[+] DNS switched to ${var.dns_primary_ip} on ${each.value.name}'",
+    ]
+  }
+}
+
+# =============================================================================
+# HA — register the PBS VM with ha-manager so it fences + restarts on another
+# node when its current node fails. Root disk on Ceph makes relocation valid;
+# the iSCSI session re-establishes on the new node at boot (node.startup=auto).
+# =============================================================================
+resource "null_resource" "pbs_ha" {
+  for_each   = var.ha_enabled ? var.vm_configs : {}
+  depends_on = [null_resource.pbs_datastore]
+
+  triggers = {
+    vmid     = each.value.vm_id
+    group    = var.ha_group
+    nodes    = local.ha_nodes_csv
+    state    = each.value.vm_state == "running" ? "started" : "stopped"
+    max_rel  = var.ha_max_relocate
+    max_res  = var.ha_max_restart
+    api_host = local.proxmox_api_host
+    key_file = var.ssh_enterprise_private_key_file
+  }
+
+  # Per-provisioner connections: a resource with a destroy-time provisioner
+  # may not carry a resource-level connection that references vars/locals.
+  provisioner "remote-exec" {
+    connection {
+      type        = "ssh"
+      host        = local.proxmox_api_host
+      user        = "root"
+      private_key = file(var.ssh_enterprise_private_key_file)
+    }
+
+    inline = [
+      <<-EOT
+      set -e
+      GROUP='${var.ha_group}'
+      NODES='${local.ha_nodes_csv}'
+      VMID='${each.value.vm_id}'
+      STATE='${each.value.vm_state == "running" ? "started" : "stopped"}'
+
+      if [ -z "$NODES" ]; then echo "[!] ha_group_nodes is empty — set the PVE node names"; exit 1; fi
+
+      if pvesh get /cluster/ha/groups/$GROUP >/dev/null 2>&1; then
+        ha-manager groupset $GROUP -nodes "$NODES"
+      else
+        ha-manager groupadd $GROUP -nodes "$NODES"
+      fi
+
+      if ha-manager config | grep -qE "^vm:[[:space:]]*$VMID\b"; then
+        ha-manager set vm:$VMID --group $GROUP --state $STATE --max_relocate ${var.ha_max_relocate} --max_restart ${var.ha_max_restart}
+      else
+        ha-manager add vm:$VMID --group $GROUP --state $STATE --max_relocate ${var.ha_max_relocate} --max_restart ${var.ha_max_restart}
+      fi
+      echo "[+] PBS VM $VMID registered with HA group $GROUP (nodes: $NODES, state: $STATE)"
+      EOT
+    ]
+  }
+
+  # Remove the HA resource before the VM is destroyed so HA doesn't try to
+  # fence/restart a VMID that no longer exists.
+  provisioner "remote-exec" {
+    when = destroy
+
+    connection {
+      type        = "ssh"
+      host        = self.triggers.api_host
+      user        = "root"
+      private_key = file(self.triggers.key_file)
+    }
+
+    inline = [
+      "ha-manager remove vm:${self.triggers.vmid} 2>/dev/null || true",
+      "echo '[+] PBS VM ${self.triggers.vmid} removed from HA'",
+    ]
+  }
+}

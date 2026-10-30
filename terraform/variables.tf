@@ -309,3 +309,85 @@ variable "resource_pool" {
   description = "Proxmox resource pool for all guests this project creates. Empty disables pool management."
   default     = ""
 }
+
+# =============================================================================
+# Proxmox Backup Server VM (vm-pbs module)
+#
+# Deployed as a full VM (not LXC) so it can be HA-relocated: root disk on
+# cluster-shared storage (Ceph), datastore on a TrueNAS iSCSI LUN attached
+# in-guest. Real values (Ceph storage id in target_storage, iSCSI portal/IQN,
+# PVE node names) live in the overlay tfvars, not in tracked files.
+# =============================================================================
+
+variable "deploy_pbs" {
+  type        = bool
+  description = "Deploy the Proxmox Backup Server VM (vm-pbs)."
+  default     = false
+}
+
+variable "pbs_vm_configs" {
+  type = map(object({
+    vm_id          = number
+    name           = string
+    ip             = string
+    cores          = number
+    memory         = number
+    disk_size      = string
+    vm_state       = string
+    target_node    = string
+    target_storage = string # root-disk datastore: MUST be cluster-shared (Ceph) for HA
+    sockets        = optional(number, 1)
+    cpu_type       = optional(string, "host")
+  }))
+  description = "PBS VM configuration keyed by hostname (normally one entry). target_storage must be the Ceph pool."
+  default     = {}
+}
+
+variable "pbs_iscsi_portal" {
+  type        = string
+  description = "iSCSI target portal for the PBS datastore LUN (host or host:port)."
+  default     = ""
+}
+
+variable "pbs_iscsi_target_iqn" {
+  type        = string
+  description = "Exact iSCSI target IQN of the PBS LUN on TrueNAS."
+  default     = ""
+}
+
+variable "pbs_iscsi_lun" {
+  type        = number
+  description = "LUN number of the datastore extent on the target."
+  default     = 0
+}
+
+variable "pbs_iscsi_chap_user" {
+  type        = string
+  description = "iSCSI CHAP username (empty = no CHAP)."
+  default     = ""
+}
+
+variable "pbs_iscsi_chap_password" {
+  type        = string
+  sensitive   = true
+  description = "iSCSI CHAP password (empty = no CHAP)."
+  default     = ""
+}
+
+variable "pbs_datastore_name" {
+  type        = string
+  description = "PBS datastore name."
+  default     = "main"
+}
+
+variable "pbs_ha_enabled" {
+  type        = bool
+  description = "Register the PBS VM with Proxmox HA so it relocates on node failure."
+  default     = true
+}
+
+variable "pbs_ha_group_nodes" {
+  type        = list(string)
+  description = "PVE node names the PBS HA group may run on (optionally 'node:priority'). Required when deploy_pbs and pbs_ha_enabled."
+  default     = []
+}
