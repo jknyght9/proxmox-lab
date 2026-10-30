@@ -235,6 +235,21 @@ resource "null_resource" "pbs_iscsi" {
       echo "[+] LUN device: $DEV"
 
       if ! sudo blkid "$DEV" >/dev/null 2>&1; then
+        # Ensure the mkfs tool for $FS exists (not all are in the base template).
+        if ! command -v "mkfs.$FS" >/dev/null 2>&1; then
+          case "$FS" in
+            xfs)  PKG=xfsprogs ;;
+            ext4|ext3|ext2) PKG=e2fsprogs ;;
+            btrfs) PKG=btrfs-progs ;;
+            *) PKG="" ;;
+          esac
+          if [ -n "$PKG" ]; then
+            echo "[+] Installing $PKG (mkfs.$FS missing)"
+            sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$PKG"
+          fi
+        fi
+        command -v "mkfs.$FS" >/dev/null 2>&1 || { echo "[!] mkfs.$FS still unavailable"; exit 1; }
         echo "[+] Formatting $DEV as $FS (first-time only)"
         sudo mkfs."$FS" -f "$DEV" 2>/dev/null || sudo mkfs."$FS" "$DEV"
       fi
