@@ -463,21 +463,44 @@ resource "null_resource" "pbs_ha" {
       NODES='${local.ha_nodes_csv}'
       VMID='${each.value.vm_id}'
       STATE='${each.value.vm_state == "running" ? "started" : "stopped"}'
+      MAXREL='${var.ha_max_relocate}'
+      MAXRES='${var.ha_max_restart}'
 
       if [ -z "$NODES" ]; then echo "[!] ha_group_nodes is empty — set the PVE node names"; exit 1; fi
 
-      if pvesh get /cluster/ha/groups/$GROUP >/dev/null 2>&1; then
-        ha-manager groupset $GROUP -nodes "$NODES"
+      # PVE 9 migrated HA groups to node-affinity rules (the old groupadd
+      # aborts with "ha groups have been migrated to rules"). Detect which API
+      # this cluster exposes and register accordingly, so the module works on
+      # both PVE 8 (groups) and PVE 9+ (rules).
+      if pvesh get /cluster/ha/rules >/dev/null 2>&1; then
+        echo "[+] HA rules API present (PVE 9+): node-affinity rule"
+        # Resource first — the node-affinity rule references it.
+        if ha-manager config | grep -qE "^vm:[[:space:]]*$VMID\b"; then
+          ha-manager set vm:$VMID --state $STATE --max_relocate $MAXREL --max_restart $MAXRES
+        else
+          ha-manager add vm:$VMID --state $STATE --max_relocate $MAXREL --max_restart $MAXRES
+        fi
+        # Non-strict node affinity (preferred, mirrors an unrestricted group).
+        # Rule id reuses the group name. --nodes accepts node[:priority].
+        if pvesh get /cluster/ha/rules/$GROUP >/dev/null 2>&1; then
+          ha-manager rules set node-affinity $GROUP --resources "vm:$VMID" --nodes "$NODES" --strict 0
+        else
+          ha-manager rules add node-affinity $GROUP --resources "vm:$VMID" --nodes "$NODES" --strict 0
+        fi
       else
-        ha-manager groupadd $GROUP -nodes "$NODES"
+        echo "[+] HA groups API (PVE 8): HA group"
+        if pvesh get /cluster/ha/groups/$GROUP >/dev/null 2>&1; then
+          ha-manager groupset $GROUP -nodes "$NODES"
+        else
+          ha-manager groupadd $GROUP -nodes "$NODES"
+        fi
+        if ha-manager config | grep -qE "^vm:[[:space:]]*$VMID\b"; then
+          ha-manager set vm:$VMID --group $GROUP --state $STATE --max_relocate $MAXREL --max_restart $MAXRES
+        else
+          ha-manager add vm:$VMID --group $GROUP --state $STATE --max_relocate $MAXREL --max_restart $MAXRES
+        fi
       fi
-
-      if ha-manager config | grep -qE "^vm:[[:space:]]*$VMID\b"; then
-        ha-manager set vm:$VMID --group $GROUP --state $STATE --max_relocate ${var.ha_max_relocate} --max_restart ${var.ha_max_restart}
-      else
-        ha-manager add vm:$VMID --group $GROUP --state $STATE --max_relocate ${var.ha_max_relocate} --max_restart ${var.ha_max_restart}
-      fi
-      echo "[+] PBS VM $VMID registered with HA group $GROUP (nodes: $NODES, state: $STATE)"
+      echo "[+] PBS VM $VMID registered for HA (group/rule: $GROUP, nodes: $NODES, state: $STATE)"
       EOT
     ]
   }
@@ -496,6 +519,9 @@ resource "null_resource" "pbs_ha" {
 
     inline = [
       "ha-manager remove vm:${self.triggers.vmid} 2>/dev/null || true",
+      # Drop the placement constraint too (rule on PVE 9, group on PVE 8).
+      "ha-manager rules remove ${self.triggers.group} 2>/dev/null || true",
+      "ha-manager groupremove ${self.triggers.group} 2>/dev/null || true",
       "echo '[+] PBS VM ${self.triggers.vmid} removed from HA'",
     ]
   }
