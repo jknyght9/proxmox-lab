@@ -153,7 +153,23 @@ resource "null_resource" "pbs_iscsi" {
       FS='${var.datastore_fs}'
 
       echo "[+] iSCSI discovery against $PORTAL"
-      sudo iscsiadm -m discovery -t sendtargets -p "$PORTAL" >/dev/null || true
+      DISC=$(sudo iscsiadm -m discovery -t sendtargets -p "$PORTAL" 2>/dev/null | awk '{print $2}' | sort -u)
+      echo "    discovered: $DISC"
+
+      # Accept either the exact target IQN or the TrueNAS base name: resolve
+      # the configured value against the discovered targets. Exact match wins;
+      # otherwise a single prefix match (base name -> basename:target); bail
+      # loudly if ambiguous so we never log into the wrong LUN.
+      RESOLVED=""
+      for t in $DISC; do [ "$t" = "$IQN" ] && RESOLVED="$t" && break; done
+      if [ -z "$RESOLVED" ]; then
+        MATCHES=$(for t in $DISC; do case "$t" in "$IQN"*) echo "$t";; esac; done)
+        CNT=$(printf '%s\n' "$MATCHES" | grep -c . || true)
+        if [ "$CNT" = "1" ]; then RESOLVED=$(printf '%s' "$MATCHES"); fi
+      fi
+      [ -n "$RESOLVED" ] || { echo "[!] could not resolve a single target for '$IQN' from: $DISC"; exit 1; }
+      IQN="$RESOLVED"
+      echo "[+] using target IQN: $IQN"
 
       %{if var.iscsi_chap_user != ""~}
       sudo iscsiadm -m node -T "$IQN" -p "$PORTAL" --op update -n node.session.auth.authmethod -v CHAP
