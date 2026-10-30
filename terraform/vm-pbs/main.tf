@@ -183,6 +183,7 @@ resource "null_resource" "pbs_iscsi" {
   provisioner "remote-exec" {
     inline = [
       <<-EOT
+      #!/bin/bash
       set -euo pipefail
       echo '[+] Waiting for cloud-init (open-iscsi install) to finish...'
       sudo cloud-init status --wait || true
@@ -277,6 +278,7 @@ resource "null_resource" "pbs_datastore" {
   provisioner "remote-exec" {
     inline = [
       <<-EOT
+      #!/bin/bash
       set -euo pipefail
       sudo cloud-init status --wait || true
       echo '[+] Waiting for proxmox-backup-manager...'
@@ -384,6 +386,7 @@ resource "null_resource" "pbs_ha" {
 
     inline = [
       <<-EOT
+      #!/bin/bash
       set -e
       GROUP='${var.ha_group}'
       NODES='${local.ha_nodes_csv}'
