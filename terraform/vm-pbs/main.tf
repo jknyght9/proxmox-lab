@@ -86,6 +86,12 @@ resource "proxmox_virtual_environment_vm" "pbs" {
   }
 
   initialization {
+    # Keep the cloud-init drive on the SAME cluster-shared storage as the
+    # root disk. bpg otherwise defaults it to node-local (local-lvm), which
+    # would strand the drive when ha-manager relocates the VM — the VM could
+    # not start on the new node. Shared storage makes both disks follow.
+    datastore_id = each.value.target_storage
+
     user_account {
       username = "labadmin"
       keys     = [trimspace(file(var.ssh_admin_public_key_file))]
