@@ -1,0 +1,61 @@
+#cloud-config
+# Bootstrap-only cloud-init for the Proxmox Backup Server VM.
+# Sets up hostname, users, SSH keys, the PBS no-subscription repo, and the
+# base packages. All runtime configuration (iSCSI login, datastore create,
+# GC/prune, HA) is driven by Terraform null_resource provisioners so it can
+# be reconfigured with `terraform apply` without recreating the VM.
+
+hostname: pbs01
+manage_etc_hosts: true
+
+users:
+  - name: labadmin
+    groups: [sudo]
+    shell: /bin/bash
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    ssh_authorized_keys:
+      - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH/4BOghp47nNMuSzsFYQTXIKlc+eQusrn4hIiIWmgRs labadmin
+
+  - name: root
+    ssh_authorized_keys:
+      - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH/4BOghp47nNMuSzsFYQTXIKlc+eQusrn4hIiIWmgRs labadmin
+
+
+# open-iscsi: in-guest initiator for the datastore LUN.
+# jq: used by the datastore provisioner for idempotent checks.
+packages: [curl, jq, gnupg, ca-certificates, open-iscsi]
+
+write_files:
+  # Block needrestart from auto-restarting services when unattended-upgrades
+  # touches library deps — the same hazard class documented for the Nomad
+  # VMs. A surprise restart of proxmox-backup-proxy mid-backup is disruptive;
+  # keep restarts operator-driven.
+  - path: /etc/needrestart/conf.d/00-pbs.conf
+    permissions: "0644"
+    content: |
+      $nrconf{override_rc} = {
+          qr(^proxmox-backup\.service$) => 0,
+          qr(^proxmox-backup-proxy\.service$) => 0,
+      };
+
+  # PBS no-subscription repository. The enterprise repo requires a
+  # subscription key and will 401 on apt update; disable it if the template
+  # shipped one, and use no-subscription instead.
+  - path: /etc/apt/sources.list.d/pbs-no-subscription.list
+    permissions: "0644"
+    content: |
+      deb http://download.proxmox.com/debian/pbs bookworm pbs-no-subscription
+
+runcmd:
+  # Proxmox release signing key (bookworm).
+  - curl -fsSL https://enterprise.proxmox.com/debian/proxmox-release-bookworm.gpg -o /etc/apt/trusted.gpg.d/proxmox-release-bookworm.gpg
+  # Drop any enterprise repo the base image may carry (would 401 without a key).
+  - rm -f /etc/apt/sources.list.d/pbs-enterprise.list /etc/apt/sources.list.d/pve-enterprise.list
+  - apt-get update
+  - DEBIAN_FRONTEND=noninteractive apt-get install -y proxmox-backup-server
+  # open-iscsi: give this initiator a stable name and enable at boot. The
+  # actual discovery/login is done by Terraform (portal + target IQN are
+  # site config), but the service must be enabled so the session restores
+  # on reboot and the datastore mount (_netdev) comes up.
+  - systemctl enable --now iscsid open-iscsi
+  - systemctl enable --now proxmox-backup proxmox-backup-proxy

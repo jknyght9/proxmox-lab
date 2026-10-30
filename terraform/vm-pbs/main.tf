@@ -135,7 +135,13 @@ resource "null_resource" "pbs_iscsi" {
     lun    = var.iscsi_lun
     mount  = var.datastore_mount
     fs     = var.datastore_fs
-    chap   = var.iscsi_chap_user
+  }
+
+  lifecycle {
+    precondition {
+      condition     = var.iscsi_chap_user == ""
+      error_message = "iSCSI CHAP is not yet wired in vm-pbs (needs a key-file path to keep the secret out of provisioner output). Leave iscsi_chap_user empty."
+    }
   }
 
   connection {
@@ -159,8 +165,9 @@ resource "null_resource" "pbs_iscsi" {
       FS='${var.datastore_fs}'
 
       echo "[+] iSCSI discovery against $PORTAL"
-      DISC=$(sudo iscsiadm -m discovery -t sendtargets -p "$PORTAL" 2>/dev/null | awk '{print $2}' | sort -u)
+      DISC=$(sudo iscsiadm -m discovery -t sendtargets -p "$PORTAL" 2>/dev/null | awk '{print $2}' | sort -u || true)
       echo "    discovered: $DISC"
+      [ -n "$DISC" ] || { echo "[!] no targets from $PORTAL — the VM cannot reach the iSCSI portal (check the storage NIC/route)"; exit 1; }
 
       # Accept either the exact target IQN or the TrueNAS base name: resolve
       # the configured value against the discovered targets. Exact match wins;
@@ -177,11 +184,11 @@ resource "null_resource" "pbs_iscsi" {
       IQN="$RESOLVED"
       echo "[+] using target IQN: $IQN"
 
-      %{if var.iscsi_chap_user != ""~}
-      sudo iscsiadm -m node -T "$IQN" -p "$PORTAL" --op update -n node.session.auth.authmethod -v CHAP
-      sudo iscsiadm -m node -T "$IQN" -p "$PORTAL" --op update -n node.session.auth.username -v '${var.iscsi_chap_user}'
-      sudo iscsiadm -m node -T "$IQN" -p "$PORTAL" --op update -n node.session.auth.password -v '${var.iscsi_chap_password}'
-      %{endif~}
+      # CHAP is not wired in this iteration (the target has no CHAP). Keeping
+      # the sensitive password out of this inline also keeps the provisioner's
+      # output visible for debugging — Terraform suppresses the whole script's
+      # output if any sensitive value is interpolated into it. A precondition
+      # below refuses a CHAP username until it's implemented via a key file.
 
       sudo iscsiadm -m node -T "$IQN" -p "$PORTAL" --op update -n node.startup -v automatic
       sudo iscsiadm -m node -T "$IQN" -p "$PORTAL" --login 2>/dev/null || sudo iscsiadm -m session | grep -q "$IQN"
