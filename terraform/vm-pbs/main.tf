@@ -125,7 +125,9 @@ resource "proxmox_virtual_environment_vm" "pbs" {
       content {
         ipv4 {
           address = ip_config.value.address
-          gateway = ip_config.value.gateway
+          # Only the primary NIC carries a gateway; omit it on the storage NIC
+          # (blank string would set an invalid default route).
+          gateway = ip_config.value.gateway != "" ? ip_config.value.gateway : null
         }
       }
     }
