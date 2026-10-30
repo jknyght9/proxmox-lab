@@ -96,9 +96,25 @@ variable "vm_configs" {
     target_storage = string # root-disk datastore: MUST be cluster-shared (Ceph) for HA
     sockets        = optional(number, 1)
     cpu_type       = optional(string, "host")
+    # Optional second NIC on the storage network (e.g. VLAN 122) so the
+    # in-guest iSCSI initiator can reach the datastore LUN. CIDR form, e.g.
+    # "192.168.122.40/24". Requires storage_bridge to be set.
+    storage_ip = optional(string, "")
   }))
   description = "PBS VM configuration keyed by hostname (normally a single entry)"
   default     = {}
+}
+
+variable "storage_bridge" {
+  type        = string
+  description = "PVE bridge carrying the storage network (e.g. vmbr122) for the PBS VM's second NIC. Empty = no storage NIC."
+  default     = ""
+}
+
+variable "storage_vlan_id" {
+  type        = number
+  description = "VLAN tag for the storage NIC. 0 = untagged (use when storage_bridge is already a native-VLAN bridge)."
+  default     = 0
 }
 
 # --- iSCSI datastore backing (TrueNAS LUN, attached in-guest) ---------------

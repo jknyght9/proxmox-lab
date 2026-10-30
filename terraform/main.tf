@@ -211,6 +211,9 @@ module "pbs" {
   iscsi_chap_password = var.pbs_iscsi_chap_password
   datastore_name      = var.pbs_datastore_name
 
+  storage_bridge  = var.pbs_storage_bridge
+  storage_vlan_id = var.pbs_storage_vlan_id
+
   ha_enabled     = var.pbs_ha_enabled
   ha_group_nodes = var.pbs_ha_group_nodes
 

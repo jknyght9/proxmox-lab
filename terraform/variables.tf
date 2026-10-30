@@ -338,9 +338,22 @@ variable "pbs_vm_configs" {
     target_storage = string # root-disk datastore: MUST be cluster-shared (Ceph) for HA
     sockets        = optional(number, 1)
     cpu_type       = optional(string, "host")
+    storage_ip     = optional(string, "") # second-NIC IP on the storage net, CIDR form
   }))
   description = "PBS VM configuration keyed by hostname (normally one entry). target_storage must be the Ceph pool."
   default     = {}
+}
+
+variable "pbs_storage_bridge" {
+  type        = string
+  description = "PVE bridge carrying the storage VLAN (e.g. vmbr122) for the PBS VM's iSCSI NIC. Empty = no storage NIC."
+  default     = ""
+}
+
+variable "pbs_storage_vlan_id" {
+  type        = number
+  description = "VLAN tag for the PBS storage NIC. 0 = untagged (native-VLAN bridge)."
+  default     = 0
 }
 
 variable "pbs_iscsi_portal" {

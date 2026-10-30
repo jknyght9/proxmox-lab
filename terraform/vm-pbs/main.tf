@@ -5,6 +5,25 @@ locals {
   iscsi_portal = length(regexall(":", var.iscsi_portal)) > 0 ? var.iscsi_portal : "${var.iscsi_portal}:3260"
 
   ha_nodes_csv = join(",", var.ha_group_nodes)
+
+  # NIC list per VM: primary (VM network) first, optional storage NIC second.
+  # Order matters — it maps to network_device + ip_config order (eth0, eth1).
+  pbs_nics = {
+    for k, v in var.vm_configs : k => concat(
+      [{
+        bridge  = var.proxmox_bridge
+        vlan_id = 0
+        address = "${v.ip}/${var.network_cidr_bits}"
+        gateway = var.network_gateway
+      }],
+      (var.storage_bridge != "" && try(v.storage_ip, "") != "") ? [{
+        bridge  = var.storage_bridge
+        vlan_id = var.storage_vlan_id
+        address = v.storage_ip
+        gateway = "" # storage net has no default route; primary keeps the gateway
+      }] : []
+    )
+  }
 }
 
 # Render cloud-init user data
@@ -80,9 +99,13 @@ resource "proxmox_virtual_environment_vm" "pbs" {
     datastore_id = each.value.target_storage
   }
 
-  network_device {
-    bridge = var.proxmox_bridge
-    model  = "virtio"
+  dynamic "network_device" {
+    for_each = local.pbs_nics[each.key]
+    content {
+      bridge  = network_device.value.bridge
+      model   = "virtio"
+      vlan_id = network_device.value.vlan_id
+    }
   }
 
   initialization {
@@ -96,10 +119,14 @@ resource "proxmox_virtual_environment_vm" "pbs" {
       username = "labadmin"
       keys     = [trimspace(file(var.ssh_admin_public_key_file))]
     }
-    ip_config {
-      ipv4 {
-        address = "${each.value.ip}/${var.network_cidr_bits}"
-        gateway = var.network_gateway
+    # One ip_config per NIC, in the same order (eth0 = VM net, eth1 = storage).
+    dynamic "ip_config" {
+      for_each = local.pbs_nics[each.key]
+      content {
+        ipv4 {
+          address = ip_config.value.address
+          gateway = ip_config.value.gateway
+        }
       }
     }
     dns {
