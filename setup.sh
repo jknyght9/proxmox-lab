@@ -542,6 +542,51 @@ function deployService() {
 
 # Toggle HA — reads settings from bootstrap.yml, writes to terraform.tfvars, applies Layer 1
 # Enable a service toggle and apply Layer 2
+# Enable a LAYER 1 deploy toggle, persist it, apply, and reconcile the pool.
+#
+# Why this exists: option 3 used to run
+#   tf apply -auto-approve -var "deploy_kasm=true"
+# which creates the VM but leaves `deploy_kasm = false` in terraform.tfvars. The
+# flag lived only in that one command's argv, so the NEXT plan saw the module as
+# absent from configuration and queued it for destruction:
+#   module.kasm[0].proxmox_virtual_environment_vm.kasm["kasm01"] will be destroyed
+#   (because module.kasm[0] is not in configuration)
+# A deploy that silently arms the destruction of what it just built is worse than
+# one that fails. Caught on 2026-11-01 with a running kasm01.
+#
+# It also reconciles pool membership, which only deployAll did before, so a guest
+# deployed a la carte was missing from the pool-scoped PBS backup job.
+#
+# Mirrors enableService() for Layer 2, including the anchored sed: the "="
+# boundary stops a flag whose name prefixes another from matching.
+function enableLayer1Service() {
+  local var_name="deploy_${1}"
+  local tfvars="$SCRIPT_DIR/terraform/terraform.tfvars"
+
+  ensureBootstrapComplete || return 1
+  [ -f "$tfvars" ] || { error "$tfvars not found — run option 1 first"; return 1; }
+  refreshGeneratedConfigs || warn "Could not regenerate tfvars — using existing values"
+
+  if grep -qE "^${var_name}[[:space:]]*=" "$tfvars"; then
+    sed -i.bak -E "s/^${var_name}([[:space:]]*=).*/${var_name} = true/" "$tfvars"
+    rm -f "$tfvars.bak"
+  else
+    echo "${var_name} = true" >> "$tfvars"
+  fi
+  success "${var_name} = true persisted to terraform.tfvars"
+
+  local NOMAD01_IP; NOMAD01_IP=$(getNomad01IP)
+  doing "Applying Layer 1..."
+  if [ -n "$NOMAD01_IP" ]; then
+    tf apply -auto-approve -var "nomad_address=http://${NOMAD01_IP}:4646" || return 1
+  else
+    tf apply -auto-approve || return 1
+  fi
+
+  ensurePoolMembership "$PROXMOX_HOST" || warn "Pool membership incomplete — see above"
+  return 0
+}
+
 function enableService() {
   local service_name="$1"
   local var_name="deploy_${service_name}"
@@ -1447,7 +1492,7 @@ while true; do
     1)  deployAll;;
 
     # Optional services
-    3)  ensureBootstrapComplete && refreshGeneratedConfigs && tf apply -auto-approve -var "deploy_kasm=true";;
+    3)  enableLayer1Service "kasm";;
     4)  enableService "samba_ad" && enableService "lam";;
     5)  enableService "uptime_kuma";;
     6)  enableService "netbox";;
