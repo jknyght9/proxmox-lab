@@ -136,15 +136,21 @@ EOF
 # SSH command wrapper with common options (simple command)
 # Uses enterprise key for Proxmox node administration (default use case)
 # Arguments: $1 - user, $2 - host, $3 - command
+# -n matters: without it ssh inherits and CONSUMES the caller's stdin. The
+# command is passed as an argument here, so stdin is never wanted — but a loop
+# of sshRun calls inside a script being driven from a pipe (./setup.sh fed
+# menu answers, CI) has its remaining answers eaten by the first ssh, and the
+# script then dies on an unexpected EOF. Use sshScript when stdin IS the
+# payload.
 function sshRun() {
-  ssh -i "$ENTERPRISE_KEY_PATH" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+  ssh -n -i "$ENTERPRISE_KEY_PATH" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
       -o LogLevel=ERROR -o ConnectTimeout=5 "$1@$2" "$3"
 }
 
 # SSH command wrapper using admin key (for VMs/containers)
 # Arguments: $1 - user, $2 - host, $3 - command
 function sshRunAdmin() {
-  ssh -i "$ADMIN_KEY_PATH" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+  ssh -n -i "$ADMIN_KEY_PATH" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
       -o LogLevel=ERROR -o ConnectTimeout=5 "$1@$2" "$3"
 }
 
