@@ -972,13 +972,31 @@ function generateTfvarsFromBootstrap() {
   # gets IPs in its own subnet.
   local NOMAD_CONFIGS_HCL=""
   local nomad_octet=14
+
+  # Sizing comes from bootstrap.yml so it survives a re-bootstrap. These used to
+  # be hardcoded at 4/8192, which meant any resize made in the Proxmox UI was
+  # silently reverted the next time option 1 regenerated terraform.tfvars.
+  #
+  # 8 GiB is tight in practice: nine service templates pin themselves to nomad01
+  # (authentik, csi-controller, netbox-sync, pulse, uptime-kuma, lam, docs,
+  # samba-ad DC01, unifi-dns), and with only a few of them deployed Nomad was
+  # already reserving 6.0 of 7.8 GiB there. The ceiling that bites first is
+  # RESERVABLE memory — the scheduler refuses to place once reservations are
+  # exhausted, well before the guest is under real memory pressure.
+  local NOMAD_CORES NOMAD_MEMORY
+  NOMAD_CORES=$(yamlGet "nomad.cores" 2>/dev/null || true)
+  NOMAD_MEMORY=$(yamlGet "nomad.memory" 2>/dev/null || true)
+  case "$NOMAD_CORES"  in ''|null) NOMAD_CORES=4 ;; esac
+  case "$NOMAD_MEMORY" in ''|null) NOMAD_MEMORY=8192 ;; esac
+  info "  Nomad VMs:    ${NOMAD_CORES} cores, ${NOMAD_MEMORY} MB each"
+
   for i in 0 1 2; do
     local idx=$((i % ${#CLUSTER_NODES[@]}))
     local target_node="${CLUSTER_NODES[$idx]}"
     local nomad_ip="${BASE_IP}.${nomad_octet}"
     local nomad_name="nomad$(printf '%02d' $((i+1)))"
     local vm_id=$((905 + i))
-    NOMAD_CONFIGS_HCL+="  \"${nomad_name}\" = { vm_id = ${vm_id}, name = \"${nomad_name}\", ip = \"${nomad_ip}\", cores = 4, memory = 8192, sockets = 1, cpu_type = \"qemu64\", disk_size = \"100G\", vm_state = \"running\", target_node = \"${target_node}\", target_storage = \"${RUNTIME_STORAGE}\" }\n"
+    NOMAD_CONFIGS_HCL+="  \"${nomad_name}\" = { vm_id = ${vm_id}, name = \"${nomad_name}\", ip = \"${nomad_ip}\", cores = ${NOMAD_CORES}, memory = ${NOMAD_MEMORY}, sockets = 1, cpu_type = \"qemu64\", disk_size = \"100G\", vm_state = \"running\", target_node = \"${target_node}\", target_storage = \"${RUNTIME_STORAGE}\" }\n"
     nomad_octet=$((nomad_octet + 1))
   done
 

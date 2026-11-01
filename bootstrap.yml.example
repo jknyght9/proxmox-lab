@@ -108,6 +108,29 @@ dns_suffix: "mylab.lan"        # Domain suffix for all services
 # ha_traefik_vrrp_password: "traefik-ha"
 
 # =============================================================================
+# Nomad cluster VM sizing (optional)
+# =============================================================================
+# Applies to all three Nomad VMs (905-907). Omit both to keep the defaults
+# below. These used to be hardcoded, so a resize done in the Proxmox UI was
+# reverted the next time option 1 regenerated terraform.tfvars.
+#
+# Raise `memory` before enabling more services. Nine service templates pin
+# themselves to nomad01 via an attr.unique.hostname constraint (authentik,
+# csi-controller, netbox-sync, pulse, uptime-kuma, lam, docs, samba-ad DC01,
+# unifi-dns), so that node carries most of the load. The limit you hit first is
+# RESERVABLE memory, not real pressure: with only authentik, docs, unifi-dns and
+# csi-controller running, Nomad already reserved 6.0 of 7.8 GiB on nomad01 and
+# would refuse to place anything further.
+#
+# Changing these replaces the VMs on the next apply. Nomad service data lives on
+# the NAS over CSI, but Vault's raft data is on the VM at /var/lib/vault-data —
+# have crypto/vault-credentials.json in hand before resizing.
+
+# nomad:
+#   cores: 4        # default 4
+#   memory: 8192    # MB, default 8192
+
+# =============================================================================
 # Roaming Profiles (optional — maps network drive on domain login)
 # Requires: Samba AD deployed, file server with SMB share
 # =============================================================================
