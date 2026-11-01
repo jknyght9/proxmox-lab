@@ -527,21 +527,67 @@ nomad job restart tailscale
 - **Storage**: `/srv/gluster/nomad-data/uptime-kuma` (MariaDB data files
   in 2.x; not compatible with 1.x SQLite `kuma.db`)
 - **DNS**: `status.<dns_postfix>` via Traefik
-- **First-time setup** (manual, UI only — Uptime Kuma does not expose
-  env-var-based admin provisioning):
-  1. Browse to `https://status.<dns_postfix>/`, create the first admin.
-  2. Configure monitors.
-  3. **If you want to disable auth** (typical in-cluster use): Settings
-     → Security → Disable Auth. Persists across restarts because the
-     gluster volume is mounted reliably by the mount-race fix.
+- **Auth**: local auth is turned OFF (Settings → Security → Disable Auth)
+  because Authentik's `forward_single` proxy provider fronts it — see the
+  `uptime-kuma` application in `terraform/services/authentik-apps.tf`.
 
-**Suggested Monitors:**
-- Vault: `http://nomad01:8200/v1/sys/health?uninitcode=200&sealedcode=200`
-- Authentik: `http://nomad01:9000/-/health/live/`
-- Traefik: `http://nomad01:8081/ping`
-- Nomad: `http://nomad01:4646/v1/status/leader`
-- Pi-hole: `http://dns-01:80/admin/`
-- Vault PKI: `https://vault.<dns_postfix>/v1/sys/health` (use -k for self-signed)
+**Monitors are declarative.** `terraform/services/uptime-kuma-monitors.tf`
+defines them with the `breml/uptimekuma` provider (declared in
+`providers.tf`, `~> 0.5`). A `locals` map drives one
+`uptimekuma_monitor_http` resource via `for_each`; every URL is derived from
+`var.vault_address`, `var.nomad_address`, `var.dns_postfix` and the
+`local.traefik_ip` / `local.dns_target_ip` / `local.nomad01_ip` helpers, so
+nothing site-specific lives in the repo. The provider is configured with an
+`endpoint` only and NO username/password: it skips the login step when both
+are absent, which is exactly the disabled-auth case, so there is no
+credential variable and no Vault secret to rotate.
+
+| Monitor | URL | Created when |
+|---|---|---|
+| Vault | `<vault_address>/v1/sys/health?uninitcode=200&sealedcode=200` | always |
+| Nomad | `<nomad_address>/v1/status/leader` | always |
+| Traefik | `http://<traefik VIP or nomad01>:8081/ping` | `deploy_traefik` |
+| Vault via Traefik | `https://vault.<dns_postfix>/v1/sys/health?uninitcode=200&sealedcode=200` | `deploy_traefik` |
+| Authentik | `http://<nomad01>:9000/-/health/live/` | `deploy_authentik` |
+| Pi-hole | `http://<DNS VIP or dns-01>/admin/` | `dns_backends` contains `pihole` |
+
+`uninitcode=200&sealedcode=200` is load-bearing on both Vault monitors: Vault
+answers 501/503 while uninitialized or sealed, which it legitimately is during
+the two-phase TLS bootstrap and after every restart pending unseal. Without
+the query the monitor flaps on a Vault that is up. The Pi-hole monitor also
+accepts `300-399`, because v6 bounces `/admin/` to the login page.
+
+**Bootstrap sequencing.** The provider cannot create the first admin, and an
+unconfigured Uptime Kuma refuses every command, so the order is:
+
+1. set `deploy_uptime_kuma = true` and apply Layer 2 — brings up the Nomad job
+2. browse `https://status.<dns_postfix>/` and create the first admin (manual —
+   Uptime Kuma exposes no provisioning API for it)
+3. Settings → Security → Disable Auth (manual, same reason)
+4. apply Layer 2 again — the monitors are created on this pass
+
+A fresh deploy therefore reaches step 1 with nothing to talk to. The monitor
+resources cope: `for_each = var.deploy_uptime_kuma ? local.uptime_kuma_monitors : {}`
+means zero instances are planned until the operator opts in, and the per-service
+gates (`deploy_traefik`, `deploy_authentik`, `dns_backends`) keep monitors from
+being created for services this site does not run.
+
+> **The `provider "uptimekuma"` block itself is NOT gated, and cannot be.**
+> Terraform configures a provider whenever a resource of its type appears
+> anywhere in the configuration — even when every instance is gated to zero —
+> and this provider dials Uptime Kuma over Socket.IO during configure.
+> Verified on Terraform 1.14.9 + breml/uptimekuma 0.5.0: a root holding one
+> `count = 0` monitor fails `plan` with "failed to connect to Uptime Kuma",
+> while the same root with no monitor resource at all plans clean. Layer 2
+> therefore needs Uptime Kuma reachable at `http://<nomad01>:3001` to plan at
+> all, including with `deploy_uptime_kuma = false`. Until that is resolved
+> (own root module, or back to the `null_resource` + API shape used for
+> Netbox), treat the provider block as the thing to comment out when Uptime
+> Kuma is not deployed.
+
+**Version floor:** the provider targets Uptime Kuma **2.5.0 or later**;
+`templates/uptime-kuma.nomad.hcl.tpl` currently pins `louislam/uptime-kuma:2.2.1`,
+which is below that floor and untested against this provider.
 
 ### Backups
 
