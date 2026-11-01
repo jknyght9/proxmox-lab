@@ -78,13 +78,19 @@ DEPLOY_PHASE=0
 # -----------------------------------------------------------------------------
 
 # Run terraform in Layer 1 (infrastructure)
+# -it when a human is driving, -T when stdin is a pipe or FIFO. `docker compose
+# run -it` aborts with "cannot attach stdin to a TTY-enabled container because
+# stdin is not a terminal" the moment setup.sh is scripted, which killed Phase 1
+# instantly. Interactive behaviour is unchanged.
+if [ -t 0 ]; then DC_TTY=(-it); else DC_TTY=(-T); fi
+
 function tf() {
-  docker compose run --rm -it terraform "$@"
+  docker compose run --rm "${DC_TTY[@]}" terraform "$@"
 }
 
 # Run terraform in Layer 2 (services)
 function tf-services() {
-  docker compose run --rm -it terraform-services "$@"
+  docker compose run --rm "${DC_TTY[@]}" terraform-services "$@"
 }
 
 # Re-run the tfvars/pkrvars generators against the current cluster
@@ -919,12 +925,12 @@ EOF
     doing "Phase 1: Building Packer templates..."
     pressAnyKey
     docker compose build packer >/dev/null 2>&1
-    docker compose run --rm -it packer init .
+    docker compose run --rm "${DC_TTY[@]}" packer init .
 
     # Build base Ubuntu (REQUIRED — Docker/Nomad templates clone from it)
     if ! sshRun "$REMOTE_USER" "$PROXMOX_HOST" "qm config $VMID_BASE_TEMPLATE" &>/dev/null; then
       doing "Building base Ubuntu template (required)..."
-      docker compose run --rm -it packer build -only='base-ubuntu.*' . || {
+      docker compose run --rm "${DC_TTY[@]}" packer build -only='base-ubuntu.*' . || {
         error "Base Ubuntu template build failed — cannot continue"
         return 1
       }
@@ -937,19 +943,19 @@ EOF
     # Failures here don't block the rest of the deploy.
     if ! sshRun "$REMOTE_USER" "$PROXMOX_HOST" "qm config 9997" &>/dev/null; then
       doing "Building base Debian template (best-effort)..."
-      docker compose run --rm -it packer build -only='base-debian.*' . || warn "Debian base build failed — continuing"
+      docker compose run --rm "${DC_TTY[@]}" packer build -only='base-debian.*' . || warn "Debian base build failed — continuing"
     else
       info "Base Debian template 9997 already exists — skipping"
     fi
     if ! sshRun "$REMOTE_USER" "$PROXMOX_HOST" "qm config 9998" &>/dev/null; then
       doing "Building base Fedora template (best-effort)..."
-      docker compose run --rm -it packer build -only='base-fedora.*' . || warn "Fedora base build failed — continuing"
+      docker compose run --rm "${DC_TTY[@]}" packer build -only='base-fedora.*' . || warn "Fedora base build failed — continuing"
     else
       info "Base Fedora template 9998 already exists — skipping"
     fi
 
     # Build Docker + Nomad templates (REQUIRED — clone from Ubuntu base)
-    docker compose run --rm -it packer build -only='ubuntu-docker.*' -only='ubuntu-nomad.*' . || {
+    docker compose run --rm "${DC_TTY[@]}" packer build -only='ubuntu-docker.*' -only='ubuntu-nomad.*' . || {
       error "Docker/Nomad template build failed — cannot continue"
       return 1
     }
