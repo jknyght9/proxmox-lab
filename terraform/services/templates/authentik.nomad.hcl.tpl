@@ -148,8 +148,23 @@ AUTHENTIK_LISTEN__HTTPS=0.0.0.0:9443
 # Trust internal CA for HTTPS requests — file lives in the alloc-local
 # /local/certs dir, populated by the template stanza above. Nomad's
 # docker driver mounts /local/ into the container automatically.
+%{ if acme_enabled ~}
+# No CA override under ACME. REQUESTS_CA_BUNDLE and SSL_CERT_FILE REPLACE the
+# trust store rather than extending it, so pinning them at root_ca.crt leaves
+# this container trusting one certificate and discarding its stock public roots.
+# Harmless while Traefik used internal PKI (root_ca.crt was then the correct
+# single anchor); fatal once Traefik serves ACME certs, as every outbound call
+# to a lab endpoint fails with
+#   certificate verify failed: unable to get local issuer certificate
+# Seen as a 500 from unifi-dns /api/auth/login and as a rejected Vault OIDC
+# config. Under ACME the lab's endpoints are publicly signed, so the image's own
+# bundle is the correct one.
+%{ else ~}
+# Internal PKI mode: lab endpoints are signed by the lab root, which no stock
+# bundle contains, so the override is required.
 REQUESTS_CA_BUNDLE=/local/certs/root_ca.crt
 SSL_CERT_FILE=/local/certs/root_ca.crt
+%{ endif ~}
 EOH
         destination = "secrets/authentik.env"
         env         = true
@@ -234,8 +249,23 @@ AUTHENTIK_POSTGRESQL__NAME=authentik
 AUTHENTIK_ERROR_REPORTING__ENABLED=false
 # NB: AUTHENTIK_STORAGE__MEDIA__FILE__PATH intentionally unset (see server task).
 # Trust internal CA for HTTPS requests
+%{ if acme_enabled ~}
+# No CA override under ACME. REQUESTS_CA_BUNDLE and SSL_CERT_FILE REPLACE the
+# trust store rather than extending it, so pinning them at root_ca.crt leaves
+# this container trusting one certificate and discarding its stock public roots.
+# Harmless while Traefik used internal PKI (root_ca.crt was then the correct
+# single anchor); fatal once Traefik serves ACME certs, as every outbound call
+# to a lab endpoint fails with
+#   certificate verify failed: unable to get local issuer certificate
+# Seen as a 500 from unifi-dns /api/auth/login and as a rejected Vault OIDC
+# config. Under ACME the lab's endpoints are publicly signed, so the image's own
+# bundle is the correct one.
+%{ else ~}
+# Internal PKI mode: lab endpoints are signed by the lab root, which no stock
+# bundle contains, so the override is required.
 REQUESTS_CA_BUNDLE=/local/certs/root_ca.crt
 SSL_CERT_FILE=/local/certs/root_ca.crt
+%{ endif ~}
 EOH
         destination = "secrets/authentik.env"
         env         = true

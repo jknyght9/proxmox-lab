@@ -520,23 +520,40 @@ resource "null_resource" "authentik_apps" {
           "${var.vault_address}/v1/sys/auth/oidc" \
           -d '{"type":"oidc","description":"Authentik SSO"}' > /dev/null 2>&1 || true
 
-        # Get root CA for OIDC discovery — read directly from Vault's PKI
-        # mount instead of the old gluster cert path (decommissioned in
-        # Phase 3 of the storage migration).
-        CA_PEM=$(curl -sk -H "X-Vault-Token: ${var.vault_token}" \
-          "${var.vault_address}/v1/pki/cert/ca" \
-          | jq -r '.data.certificate // ""')
-
-        # Configure OIDC (uses jq to safely embed CA cert with newlines)
+        # Configure OIDC.
+        #
+        # oidc_discovery_ca_pem is deliberately NOT set. It REPLACES the trust
+        # anchor Vault uses for discovery rather than adding to it, and this
+        # code used to pin it to Vault's own PKI root. Vault VALIDATES this
+        # write by performing discovery immediately, so once Traefik served
+        # Authentik a public (ACME) certificate the internal root could not
+        # verify it, Vault refused the write, and `> /dev/null || true` threw
+        # away both the error and the status. The result was an auth method with
+        # an empty config and a perfectly good role, which fails at login with
+        # "Authentication failed: Invalid role" — a symptom that points nowhere
+        # near the cause. Omitting the pin makes Vault use its own trust store,
+        # which vault.nomad.hcl.tpl builds as the host's public roots PLUS the
+        # lab root CA, so discovery works under ACME and internal PKI alike.
         OIDC_PAYLOAD=$(jq -n \
           --arg url "https://auth.${var.dns_postfix}/application/o/vault/" \
           --arg id "vault" \
           --arg secret "$VAULT_OIDC_SECRET" \
-          --arg ca "$CA_PEM" \
-          '{oidc_discovery_url: $url, oidc_client_id: $id, oidc_client_secret: $secret, default_role: "default", oidc_discovery_ca_pem: $ca}')
-        curl -sk -X POST -H "X-Vault-Token: ${var.vault_token}" -H "Content-Type: application/json" \
+          '{oidc_discovery_url: $url, oidc_client_id: $id, oidc_client_secret: $secret, default_role: "default"}')
+
+        # No `|| true`: a rejected config is the difference between working SSO
+        # and none, so it must fail the apply rather than be swallowed.
+        OIDC_CODE=$(curl -sk -o /tmp/oidc-cfg.out -w '%%{http_code}' \
+          -X POST -H "X-Vault-Token: ${var.vault_token}" -H "Content-Type: application/json" \
           "${var.vault_address}/v1/auth/oidc/config" \
-          -d "$OIDC_PAYLOAD" > /dev/null || true
+          -d "$OIDC_PAYLOAD")
+        case "$OIDC_CODE" in
+          2*) echo "[+] Vault OIDC auth configured (HTTP $OIDC_CODE)" ;;
+          *)  echo "[!] Vault OIDC config REJECTED (HTTP $OIDC_CODE):" >&2
+              cat /tmp/oidc-cfg.out >&2; echo >&2
+              rm -f /tmp/oidc-cfg.out
+              exit 1 ;;
+        esac
+        rm -f /tmp/oidc-cfg.out
 
         # Create default OIDC role
         OIDC_ROLE=$(jq -n \

@@ -45,6 +45,8 @@ resource "nomad_job" "authentik" {
 
   jobspec = templatefile("${path.module}/templates/authentik.nomad.hcl.tpl", {
     dns_postfix = var.dns_postfix
+    # Gates the CA-bundle override — see the template.
+    acme_enabled = local.acme_active
   })
   detach = false
 
@@ -137,6 +139,8 @@ resource "nomad_job" "netbox" {
     # Python set literal of the AD groups that get NetBox admin (staff+superuser);
     # everyone else who can reach NetBox gets the read-only object permission.
     sso_admin_groups_py = "{${join(", ", [for g in var.sso_admin_groups : "\"${g}\""])}}"
+    # Gates the CA-bundle override — see the template.
+    acme_enabled = local.acme_active
   })
   detach = false
 
@@ -162,6 +166,8 @@ resource "nomad_job" "forgejo" {
 
   jobspec = templatefile("${path.module}/templates/forgejo.nomad.hcl.tpl", {
     dns_postfix = var.dns_postfix
+    # Gates the CA-bundle override — see the template.
+    acme_enabled = local.acme_active
   })
   detach = false
 
@@ -276,6 +282,8 @@ resource "nomad_job" "forgejo_runner" {
 
   jobspec = templatefile("${path.module}/templates/forgejo-runner.nomad.hcl.tpl", {
     dns_postfix = var.dns_postfix
+    # Gates the CA-bundle override — see the template.
+    acme_enabled = local.acme_active
   })
   detach = false
 
@@ -342,6 +350,8 @@ resource "nomad_job" "pulse" {
   jobspec = templatefile("${path.module}/templates/pulse.nomad.hcl.tpl", {
     dns_postfix = var.dns_postfix
     pulse_image = var.pulse_image
+    # Gates the CA-bundle override — see the template.
+    acme_enabled = local.acme_active
   })
   detach = false
 
@@ -368,6 +378,8 @@ resource "nomad_job" "unifi_dns" {
     unifi_site               = var.unifi_site
     unifi_dns_backend_image  = var.unifi_dns_backend_image
     unifi_dns_frontend_image = var.unifi_dns_frontend_image
+    # Drives whether the task replaces its CA bundle — see the template.
+    acme_enabled = local.acme_active
   })
   detach = false
 
