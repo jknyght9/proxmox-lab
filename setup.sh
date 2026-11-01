@@ -39,6 +39,7 @@ source "$SCRIPT_DIR/lib/deploy/rollbackDeployment.sh"
 source "$SCRIPT_DIR/lib/deploy/rollbackManual.sh"
 source "$SCRIPT_DIR/lib/deploy/nomadJob/initVault.sh"
 source "$SCRIPT_DIR/lib/deploy/nomadJob/unsealVault.sh"
+source "$SCRIPT_DIR/lib/deploy/nomadJob/healJobs.sh"
 
 # -----------------------------------------------------------------------------
 # Argument parsing
@@ -1326,6 +1327,17 @@ EOF
   # resource_pool / pve_backup.enabled are unset.
   ensurePoolMembership "$PROXMOX_HOST" || warn "Pool membership incomplete — see above"
   configureBackupJob  "$PROXMOX_HOST" || warn "Backup job not configured — see above"
+
+  # Two gates before claiming success. Both exist because this deploy has
+  # printed "Deployment complete!" over a broken stack: Vault had re-sealed
+  # after its post-flip unseal, and every job whose templates read from Vault
+  # was registered with zero running allocations.
+  #
+  # Order matters — unseal first, because healStuckJobs re-registers jobs whose
+  # templates need Vault to answer.
+  echo
+  verifyVaultUnsealed https || warn "Vault not fully unsealed — jobs reading from Vault will fail"
+  healStuckJobs "$NOMAD01_IP" || warn "Some jobs could not be recovered — see above"
 
   echo
   success "Deployment complete!"

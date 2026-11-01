@@ -116,6 +116,69 @@ function isVaultSealed() {
 #
 # Arguments: $1 = protocol (http or https — defaults to https)
 # Reads vault IPs from terraform.tfvars nomad_vm_configs.
+# Final gate before a deploy claims success.
+#
+# Why this exists: setup.sh unseals right after the TLS flip and then keeps
+# working — re-applying Layer 2, restarting Nomad for the Vault address, placing
+# service jobs. Any of that can bounce the Vault allocs, and a restarted Vault
+# comes back SEALED. The deploy then printed "Deployment complete!" over a
+# cluster where every peer was sealed, which silently broke every job whose
+# templates read from Vault: Traefik died on secret/data/traefik-acme and
+# Authentik's tasks never started. Observed 2026-11-01.
+#
+# So verify at the END, not only at the flip, and fail loudly rather than
+# reporting success over a sealed cluster.
+function verifyVaultUnsealed() {
+  local proto="${1:-https}"
+  doing "Verifying Vault is unsealed on every peer..."
+
+  local ips
+  ips=$(_vaultPeerIPs) || true
+  if [ -z "$ips" ]; then
+    warn "  Could not determine Vault peer IPs — skipping final seal check"
+    return 0
+  fi
+
+  local sealed_any=false ip state
+  for ip in $ips; do
+    state=$(curl -sk --max-time 5 "${proto}://${ip}:8200/v1/sys/seal-status" 2>/dev/null \
+            | jq -r '.sealed // "unknown"' 2>/dev/null)
+    case "$state" in
+      false) info  "  ${ip}: unsealed" ;;
+      true)  warn  "  ${ip}: SEALED"; sealed_any=true ;;
+      *)     warn  "  ${ip}: unreachable"; sealed_any=true ;;
+    esac
+  done
+
+  [ "$sealed_any" = false ] && { success "All Vault peers unsealed"; return 0; }
+
+  doing "  Re-unsealing..."
+  unsealAllVaults "$proto" || true
+
+  sealed_any=false
+  for ip in $ips; do
+    state=$(curl -sk --max-time 5 "${proto}://${ip}:8200/v1/sys/seal-status" 2>/dev/null \
+            | jq -r '.sealed // "unknown"' 2>/dev/null)
+    [ "$state" = "false" ] || { warn "  ${ip}: still sealed"; sealed_any=true; }
+  done
+
+  if [ "$sealed_any" = true ]; then
+    error "Vault is still sealed after a second attempt — jobs reading from Vault will fail"
+    info  "  Unseal by hand, then re-run: ./setup.sh --dev → d5"
+    return 1
+  fi
+  success "All Vault peers unsealed (recovered)"
+  return 0
+}
+
+# Shared peer-IP lookup, so verifyVaultUnsealed and unsealAllVaults cannot
+# disagree about which hosts make up the cluster.
+function _vaultPeerIPs() {
+  awk '/nomad_vm_configs/,/^}/' "$SCRIPT_DIR/terraform/terraform.tfvars" 2>/dev/null \
+    | grep -oE '"nomad[0-9]+".*ip = "[^"]+"' \
+    | grep -oE 'ip = "[^"]+"' | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+'
+}
+
 function unsealAllVaults() {
   local proto="${1:-https}"
   if [ ! -f "$VAULT_CREDENTIALS_FILE" ]; then
