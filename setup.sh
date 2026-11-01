@@ -1131,7 +1131,14 @@ EOF
   # Final Layer 1 full apply: Vault TLS redeploy + any module.kasm if enabled.
   # No -target this time so any other Layer 1 resources catch up.
   doing "Enabling Vault TLS (Layer 1 full apply)..."
-  tf apply -auto-approve -var "nomad_address=http://${NOMAD01_IP}:4646"
+  # vault_tls_enabled is passed explicitly, not inferred. Layer 2 has just
+  # pushed the listener cert to /var/lib/vault-tls on every Nomad VM, so this
+  # is the first moment a TLS listener can actually come up. initAndUnsealVault
+  # below re-probes the scheme and persists both the https address and
+  # vault_tls_enabled=true into vault.auto.tfvars, so later applies agree.
+  tf apply -auto-approve \
+    -var "nomad_address=http://${NOMAD01_IP}:4646" \
+    -var "vault_tls_enabled=true"
 
   # Vault seals on TLS redeploy — wait for it to come up, then unseal.
   # Both phases must succeed for downstream services (Authentik, Samba,

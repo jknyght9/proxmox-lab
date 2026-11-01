@@ -206,7 +206,12 @@ EOF
     local cluster_tmp
     cluster_tmp=$(mktemp)
     if jq 'del(.storage) | del(.network) | del(.dns_postfix) | del(.ad_config)' "$CLUSTER_INFO_FILE" > "$cluster_tmp" 2>/dev/null; then
-      mv "$cluster_tmp" "$CLUSTER_INFO_FILE"
+      # cat, not mv: cluster-info.json is a SYMLINK into the operator's overlay
+      # directory, and mv replaces the link with a real file. That silently
+      # detaches the repo from the overlay, and the next purge then edits a copy
+      # the overlay never sees.
+      cat "$cluster_tmp" > "$CLUSTER_INFO_FILE"
+      rm -f "$cluster_tmp"
     else
       rm -f "$cluster_tmp"
       warn "  Failed to clean cluster-info.json"
@@ -235,6 +240,9 @@ EOF
   # Remove the managed backup job before the guests it targets disappear,
   # so the cluster is not left with a schedule pointing at an empty pool.
   removeBackupJob "$PROXMOX_HOST" 2>/dev/null || true
+  # The pool outlives the guests, and Step 8 wipes the state that knows
+  # about it — leaving it would fail the next apply with "pool already exists".
+  removeResourcePool "$PROXMOX_HOST" 2>/dev/null || true
 
   doing "Step 9/10: Resetting Tailscale DNS settings..."
   for i in "${!CLUSTER_NODES[@]}"; do

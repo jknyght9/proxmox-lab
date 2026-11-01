@@ -591,10 +591,20 @@ EOF
   ROOT_TOKEN=$(jq -r '.root_token' "$VAULT_CREDENTIALS_FILE")
   VAULT_ADDR_FINAL=$(jq -r '.vault_address' "$VAULT_CREDENTIALS_FILE")
   local NOMAD_ADDR="http://${VAULT_IP}:4646"
+  # vault_tls_enabled tracks the scheme we just PROBED, so Layer 1 keeps
+  # rendering the listener Vault is actually serving. Without this the flag
+  # defaults to false on the next apply and Vault drops back to plain HTTP
+  # while Nomad is still configured for https — the agent then cannot
+  # fingerprint Vault, attr.vault.version disappears, and every job carrying a
+  # vault{} stanza (Traefik, Authentik) stops placing.
+  local VAULT_TLS_FLAG=false
+  case "$VAULT_ADDR_FINAL" in https://*) VAULT_TLS_FLAG=true ;; esac
+
   cat > "${SCRIPT_DIR}/terraform/vault.auto.tfvars" <<EOF
-vault_address = "${VAULT_ADDR_FINAL}"
-vault_token   = "${ROOT_TOKEN}"
-nomad_address = "${NOMAD_ADDR}"
+vault_address     = "${VAULT_ADDR_FINAL}"
+vault_token       = "${ROOT_TOKEN}"
+nomad_address     = "${NOMAD_ADDR}"
+vault_tls_enabled = ${VAULT_TLS_FLAG}
 EOF
   chmod 600 "${SCRIPT_DIR}/terraform/vault.auto.tfvars"
   success "terraform/vault.auto.tfvars written"

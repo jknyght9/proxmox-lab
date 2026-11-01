@@ -85,7 +85,7 @@ resource "nomad_job" "vault" {
 
   jobspec = templatefile("${path.module}/templates/vault.nomad.hcl.tpl", {
     dns_postfix       = var.dns_postfix
-    vault_tls_enabled = local.vault_configured
+    vault_tls_enabled = var.vault_tls_enabled
     vault_version     = var.vault_version
     # Raft retry_join targets — every Nomad VM gets a Vault. Each peer
     # tries to join all the others; whoever's leader (or whoever's first

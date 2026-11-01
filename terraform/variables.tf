@@ -229,6 +229,29 @@ variable "vault_address" {
   default     = ""
 }
 
+# Whether the Vault job renders a TLS listener.
+#
+# This is deliberately NOT derived from vault_address being non-empty, which is
+# what it used to be (local.vault_configured). That conflated "Vault exists" with
+# "Vault has a listener cert", and the two are separated by a whole deploy phase:
+# the cert is issued and pushed to /var/lib/vault-tls by LAYER 2
+# (services/tls-certificates.tf), while the listener is rendered by LAYER 1. A
+# leftover vault.auto.tfvars from a previous run therefore made Phase 2 render a
+# TLS listener before any cert existed.
+#
+# It is also not derived from vault_address's SCHEME, which would deadlock: the
+# address cannot become https until Vault serves https, and Vault will not serve
+# https until it is told to.
+#
+# So the flip is explicit. setup.sh passes -var vault_tls_enabled=true on the
+# "Enabling Vault TLS" apply, once the cert is on disk, and then persists it to
+# vault.auto.tfvars alongside the https address so every later apply agrees.
+variable "vault_tls_enabled" {
+  type        = bool
+  description = "Render Vault's TLS listener. Set true only after Layer 2 has pushed the listener cert to /var/lib/vault-tls."
+  default     = false
+}
+
 variable "vault_token" {
   type        = string
   description = "Vault root token (from crypto/vault-credentials.json)"
