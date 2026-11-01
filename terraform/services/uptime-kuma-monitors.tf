@@ -2,25 +2,43 @@
 # Uptime Kuma monitors — declarative replacement for the hand-clicked
 # "Suggested Monitors" list that used to live only in CLAUDE.md.
 #
-# Managed with breml/uptimekuma (provider config + the no-credentials
-# rationale and its connect-time caveat are in providers.tf).
+# Managed over Uptime Kuma's Socket.io API from a script on nomad01, NOT with
+# a Terraform provider. Two reasons, in order:
 #
-# BOOTSTRAP ORDER. The provider cannot create the first admin account, and an
-# unconfigured Uptime Kuma refuses every command. The sequence is:
+#   1. Uptime Kuma has no write API over HTTP. At 2.2.1 the entire HTTP
+#      surface in server/routers/api-router.js is /api/entry-page plus six
+#      read-only /api/badge/* routes; "add", "editMonitor", "getMonitorList"
+#      and "deleteMonitor" are all Socket.io events.
+#   2. The community provider (breml/uptimekuma) dials Uptime Kuma while
+#      Terraform *configures* it, and Terraform configures a provider whenever
+#      a resource of its type appears in the configuration — even when every
+#      instance is gated to zero. Declaring it here would make Layer 2
+#      unplannable whenever Uptime Kuma is absent, which is the default. Same
+#      failure mode providers.tf already records for e-breuninger/netbox.
+#
+# BOOTSTRAP ORDER. Nothing here can create the first admin account, and an
+# unconfigured Uptime Kuma accepts no commands. The sequence is:
 #   1. deploy_uptime_kuma = true, apply Layer 2 (brings up the Nomad job)
 #   2. browse https://status.<dns_postfix>/ and create the first admin
 #   3. Settings -> Security -> Disable Auth
-#   4. apply Layer 2 again — these monitors are created on that pass
+#   4. apply Layer 2 again — the monitors are created on that pass
 # Steps 2-3 are manual because Uptime Kuma exposes no provisioning API for
-# them. A fresh deploy therefore reaches step 1 with nothing to talk to.
+# them. A fresh deploy reaches step 1 with nothing to talk to, so the script
+# reports and skips (exit 0) on every pre-step-3 state rather than failing.
+#
+# IDEMPOTENCY is create-if-absent, matched on monitor name — the same
+# create_or_get shape as authentik-apps.tf. Re-running never duplicates, and a
+# monitor an operator has since tuned in the UI is left alone. The flip side:
+# changing a URL here does NOT rewrite an existing monitor. Delete it in the
+# UI (or rename it in this file) to have it recreated.
 #
 # Every URL is derived from the same variables the DNS records and job
 # templates use, so there is nothing site-specific here.
 # =============================================================================
 
 locals {
-  # Monitors are keyed by service. Entries carry a uniform shape because
-  # for_each requires a consistent object type across the map.
+  # Monitors keyed by service. Entries carry only what varies between them;
+  # the shared scheduling fields are merged in below.
   uptime_kuma_monitors = merge(
     # Vault and Nomad are Layer 1 — always present whenever Layer 2 runs.
     {
@@ -44,9 +62,9 @@ locals {
       }
     },
 
-    # Traefik's dashboard/ping port, and the Vault vhost behind it — the
-    # second one is what catches a broken router or an expired wildcard
-    # while Vault itself is healthy.
+    # Traefik's ping endpoint, and the Vault vhost behind it — the second one
+    # is what catches a broken router or an expired wildcard while Vault
+    # itself is healthy.
     var.deploy_traefik ? {
       traefik = {
         name                  = "Traefik"
@@ -58,7 +76,7 @@ locals {
       vault-pki = {
         name                  = "Vault via Traefik"
         url                   = "https://vault.${var.dns_postfix}/v1/sys/health?uninitcode=200&sealedcode=200"
-        description           = "Vault through Traefik — proves the router and the Vault PKI wildcard cert"
+        description           = "Vault through Traefik: proves the router and the Vault PKI wildcard cert"
         ignore_tls            = true
         accepted_status_codes = ["200-299"]
       }
@@ -88,22 +106,54 @@ locals {
       }
     } : {},
   )
+
+  # timeout 48 is what Uptime Kuma's own form assigns for a 60s interval (it
+  # clamps to 80% of interval on save), so a monitor edited in the UI later
+  # does not come back with a different value than Terraform sent.
+  uptime_kuma_monitor_payload = [
+    for key, m in local.uptime_kuma_monitors : merge(m, {
+      interval       = 60
+      timeout        = 48
+      max_retries    = 2
+      retry_interval = 60
+    })
+  ]
 }
 
-resource "uptimekuma_monitor_http" "lab" {
-  for_each = var.deploy_uptime_kuma ? local.uptime_kuma_monitors : {}
+resource "null_resource" "uptime_kuma_monitors" {
+  count = var.deploy_uptime_kuma ? 1 : 0
 
   depends_on = [nomad_job.uptime_kuma]
 
-  name                  = each.value.name
-  url                   = each.value.url
-  description           = each.value.description
-  ignore_tls            = each.value.ignore_tls
-  accepted_status_codes = each.value.accepted_status_codes
+  triggers = {
+    # Re-run when the monitor set, any URL, or the reconcile script changes.
+    monitors = jsonencode(local.uptime_kuma_monitor_payload)
+    script   = filesha256("${path.module}/templates/uptime-kuma-monitors.sh.tpl")
+  }
 
-  interval       = 60
-  timeout        = 30
-  max_retries    = 2
-  retry_interval = 60
-  active         = true
+  connection {
+    type        = "ssh"
+    host        = local.nomad01_ip
+    user        = "labadmin"
+    private_key = file(var.ssh_admin_private_key_file)
+  }
+
+  provisioner "file" {
+    content = templatefile("${path.module}/templates/uptime-kuma-monitors.sh.tpl", {
+      monitors_json = jsonencode(local.uptime_kuma_monitor_payload)
+    })
+    destination = "/tmp/uptime-kuma-monitors.sh"
+  }
+
+  provisioner "remote-exec" {
+    # EXIT trap, NOT a trailing rm — a trailing rm returns 0 and masks a
+    # non-zero exit from the reconcile, reporting a failed sync as a clean
+    # apply. (POSIX-safe: no pipefail, remote-exec may run under dash.)
+    inline = [
+      "set -e",
+      "trap 'rm -f /tmp/uptime-kuma-monitors.sh' EXIT",
+      "chmod +x /tmp/uptime-kuma-monitors.sh",
+      "bash /tmp/uptime-kuma-monitors.sh",
+    ]
+  }
 }

@@ -532,15 +532,36 @@ nomad job restart tailscale
   `uptime-kuma` application in `terraform/services/authentik-apps.tf`.
 
 **Monitors are declarative.** `terraform/services/uptime-kuma-monitors.tf`
-defines them with the `breml/uptimekuma` provider (declared in
-`providers.tf`, `~> 0.5`). A `locals` map drives one
-`uptimekuma_monitor_http` resource via `for_each`; every URL is derived from
+defines them in a `locals` map and reconciles them with a `null_resource`
+gated on `var.deploy_uptime_kuma`, which SSHes to nomad01 and runs
+`templates/uptime-kuma-monitors.sh.tpl` — the same shape as
+`pulse-config.tf` and `netbox-inventory.tf`. Every URL is derived from
 `var.vault_address`, `var.nomad_address`, `var.dns_postfix` and the
 `local.traefik_ip` / `local.dns_target_ip` / `local.nomad01_ip` helpers, so
-nothing site-specific lives in the repo. The provider is configured with an
-`endpoint` only and NO username/password: it skips the login step when both
-are absent, which is exactly the disabled-auth case, so there is no
-credential variable and no Vault secret to rotate.
+nothing site-specific lives in the repo.
+
+**Why a script and not a Terraform provider.** Two independent reasons:
+
+1. **Uptime Kuma has no write API over HTTP.** At 2.2.1 the whole of
+   `server/routers/api-router.js` is `/api/entry-page` plus six read-only
+   `/api/badge/*` routes. `add`, `editMonitor`, `getMonitorList` and
+   `deleteMonitor` are all **Socket.io** events in `server/server.js`. There
+   is no REST endpoint to curl.
+2. **The community provider cannot be gated.** `breml/uptimekuma` dials
+   Uptime Kuma while Terraform *configures* it, and Terraform configures a
+   provider whenever a resource of its type appears in the configuration even
+   when every instance is gated to zero. Declaring it would make Layer 2
+   unplannable whenever Uptime Kuma is absent, which is the default. This is
+   the same failure mode `providers.tf` already records for
+   `e-breuninger/netbox`.
+
+The script therefore talks Socket.io, using the `socket.io-client` that ships
+in the image's own production `node_modules` (it is a `dependencies` entry, so
+`npm ci --omit=dev` keeps it). The release image has `WORKDIR /app` and no
+`USER`, so it runs as root; `NODE_PATH=/app/node_modules` points `require()`
+at it while the script itself sits in `/tmp`. **No credentials anywhere:**
+with Disable Auth set, `server.js` auto-logs-in on connect and emits
+`autoLogin`, so there is no credential variable and no Vault secret to rotate.
 
 | Monitor | URL | Created when |
 |---|---|---|
@@ -557,37 +578,40 @@ the two-phase TLS bootstrap and after every restart pending unseal. Without
 the query the monitor flaps on a Vault that is up. The Pi-hole monitor also
 accepts `300-399`, because v6 bounces `/admin/` to the login page.
 
-**Bootstrap sequencing.** The provider cannot create the first admin, and an
-unconfigured Uptime Kuma refuses every command, so the order is:
+**Idempotency is create-if-absent, matched on monitor name** — the same
+`create_or_get` shape as `authentik-apps.tf`. Re-running never duplicates, and
+a monitor an operator has since tuned in the UI is left alone. The flip side:
+changing a URL in the `locals` map does **not** rewrite an existing monitor.
+Delete it in the UI (or rename it in the map) to have it recreated.
+
+**Bootstrap sequencing.** Nothing here can create the first admin account, and
+an unconfigured Uptime Kuma accepts no commands, so the order is:
 
 1. set `deploy_uptime_kuma = true` and apply Layer 2 — brings up the Nomad job
-2. browse `https://status.<dns_postfix>/` and create the first admin (manual —
+2. browse `https://status.<dns_postfix>/` and create the first admin (manual:
    Uptime Kuma exposes no provisioning API for it)
 3. Settings → Security → Disable Auth (manual, same reason)
 4. apply Layer 2 again — the monitors are created on this pass
 
-A fresh deploy therefore reaches step 1 with nothing to talk to. The monitor
-resources cope: `for_each = var.deploy_uptime_kuma ? local.uptime_kuma_monitors : {}`
-means zero instances are planned until the operator opts in, and the per-service
-gates (`deploy_traefik`, `deploy_authentik`, `dns_backends`) keep monitors from
-being created for services this site does not run.
+A fresh deploy reaches step 1 with nothing to talk to, and the gating copes at
+two levels. `count = var.deploy_uptime_kuma ? 1 : 0` keeps the whole
+`null_resource` — SSH connection, rendered script and all — out of the plan
+until the operator opts in, so Layer 2 plans exactly as it does without this
+file. Once enabled, the script itself exits **0 with a message** on every
+state that is not ready rather than failing the apply: container not running,
+socket unreachable, `setup` (no admin yet), or `loginRequired` (auth still
+on). A real failure still fails loudly — a rejected `add` exits 1 and `set -e`
+in the `remote-exec` propagates it. The per-service gates (`deploy_traefik`,
+`deploy_authentik`, `dns_backends`) keep monitors from being created for
+services this site does not run.
 
-> **The `provider "uptimekuma"` block itself is NOT gated, and cannot be.**
-> Terraform configures a provider whenever a resource of its type appears
-> anywhere in the configuration — even when every instance is gated to zero —
-> and this provider dials Uptime Kuma over Socket.IO during configure.
-> Verified on Terraform 1.14.9 + breml/uptimekuma 0.5.0: a root holding one
-> `count = 0` monitor fails `plan` with "failed to connect to Uptime Kuma",
-> while the same root with no monitor resource at all plans clean. Layer 2
-> therefore needs Uptime Kuma reachable at `http://<nomad01>:3001` to plan at
-> all, including with `deploy_uptime_kuma = false`. Until that is resolved
-> (own root module, or back to the `null_resource` + API shape used for
-> Netbox), treat the provider block as the thing to comment out when Uptime
-> Kuma is not deployed.
-
-**Version floor:** the provider targets Uptime Kuma **2.5.0 or later**;
-`templates/uptime-kuma.nomad.hcl.tpl` currently pins `louislam/uptime-kuma:2.2.1`,
-which is below that floor and untested against this provider.
+**Version sensitivity:** the Socket.io event names and the `add` payload were
+read from the 2.2.1 source (`server/server.js`, `src/pages/EditMonitor.vue`'s
+`monitorDefaults`) and are not a stable public API. `server.js`
+`JSON.stringify`s `kafkaProducerBrokers`, `kafkaProducerSaslOptions`,
+`conditions` and `rabbitmqNodes` unconditionally, so the script sends the full
+default payload — omitting one stores the string `"undefined"`. Re-check the
+payload against the source when bumping the image.
 
 ### Backups
 
