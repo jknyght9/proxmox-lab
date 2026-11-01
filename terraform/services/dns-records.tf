@@ -252,12 +252,31 @@ resource "null_resource" "unifi_dns_records" {
     destination = "/tmp/unifi-dns-reconcile.sh"
   }
 
+  # The key goes over as a file, NOT interpolated into the inline below.
+  # Terraform suppresses the ENTIRE output of a remote-exec whose config
+  # references a sensitive value, so the previous
+  #   "UNIFI_API_KEY='${var.unifi_api_key}' sudo -E bash ..."
+  # reduced every run to
+  #   (output suppressed due to sensitive value in config)
+  # That hid a script which was failing on line 1 and writing nothing, and made
+  # the resource undebuggable by construction: its own "[+] Fetching...",
+  # "+ created <k> -> <v>" and "[!] UniFi API ... -> HTTP <code>" lines could
+  # never be read. Keeping the key out of the inline restores all of it.
+  # Also strictly better for exposure: the key no longer appears in the remote
+  # process argv (visible to `ps` for the life of the call).
+  provisioner "file" {
+    content     = var.unifi_api_key
+    destination = "/tmp/.unifi-dns-key"
+  }
+
   provisioner "remote-exec" {
     inline = [
+      "chmod 600 /tmp/.unifi-dns-key",
       "chmod +x /tmp/unifi-dns-reconcile.sh",
       "sudo mkdir -p /opt/unifi-dns-tf",
-      "UNIFI_API_KEY='${var.unifi_api_key}' sudo -E bash /tmp/unifi-dns-reconcile.sh",
-      "rm -f /tmp/unifi-dns-reconcile.sh",
+      # Read into the env without putting it on a command line.
+      "UNIFI_API_KEY=\"$(cat /tmp/.unifi-dns-key)\" sudo -E bash /tmp/unifi-dns-reconcile.sh",
+      "rm -f /tmp/unifi-dns-reconcile.sh /tmp/.unifi-dns-key",
     ]
   }
 
