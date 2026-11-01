@@ -35,9 +35,9 @@ resource "nomad_csi_volume_registration" "uptime_kuma" {
     null_resource.nas_share,
   ]
 
-  plugin_id   = "nfs"
-  volume_id   = "uptime-kuma-data"
-  name        = "uptime-kuma-data"
+  plugin_id = "nfs"
+  volume_id = "uptime-kuma-data"
+  name      = "uptime-kuma-data"
   # csi-driver-nfs uses external_id as the volume handle for static
   # registrations. Convention: <server>#<share>#<nfs-version>.
   external_id = "${local.csi_server}#${local.csi_share_path["uptime-kuma"]}#"

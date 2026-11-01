@@ -15,10 +15,10 @@
 variable "nas_datasets" {
   description = "ZFS datasets to provision on TrueNAS NASes (capability is consumed by a lab-extensions overlay)."
   type = list(object({
-    nas            = string                      # NAS name from var.nas_servers
-    name           = string                      # full dataset path, e.g. pool_data/confidential
-    comment        = optional(string, "")        # human-readable description
-    encryption_key = optional(string)            # name in var.zfs_encryption_keys (this dataset becomes an encryption root)
+    nas            = string                  # NAS name from var.nas_servers
+    name           = string                  # full dataset path, e.g. pool_data/confidential
+    comment        = optional(string, "")    # human-readable description
+    encryption_key = optional(string)        # name in var.zfs_encryption_keys (this dataset becomes an encryption root)
     share_type     = optional(string, "SMB") # SMB | GENERIC | NFS — SMB sets acltype=NFSV4, aclmode=RESTRICTED
   }))
   default = []

@@ -362,10 +362,10 @@ resource "vault_kv_secret_v2" "kaneo_admin" {
   mount = vault_mount.secret.path
   name  = "kaneo-admin"
   data_json = jsonencode({
-    admin_email        = ""
-    admin_password     = ""
-    admin_user_id      = ""
-    api_key            = ""
+    admin_email         = ""
+    admin_password      = ""
+    admin_user_id       = ""
+    api_key             = ""
     forgejo_gitea_token = ""
   })
   lifecycle {

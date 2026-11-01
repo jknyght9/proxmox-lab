@@ -23,9 +23,9 @@ locals {
   # Stateful services that need a persistent CSI volume. Add new entries
   # here as services land. Each entry's settings hint at ZFS tuning.
   cluster_state_services = {
-    vault             = { recordsize = "128K", description = "Vault Raft + keystore" }
-    authentik-pg      = { recordsize = "16K", description = "Authentik PostgreSQL data" }
-    authentik-data    = { recordsize = "128K", description = "Authentik media + branding + certs" }
+    vault          = { recordsize = "128K", description = "Vault Raft + keystore" }
+    authentik-pg   = { recordsize = "16K", description = "Authentik PostgreSQL data" }
+    authentik-data = { recordsize = "128K", description = "Authentik media + branding + certs" }
     # samba-dc01/dc02 intentionally omitted — Samba AD stores state on
     # local disk (/opt/samba-dc01, /opt/samba-dc02) because GlusterFS FUSE
     # didn't support POSIX ACLs and NFSv4 doesn't faithfully map them to
@@ -34,29 +34,29 @@ locals {
     # the Phase-2 application-consistency sidecar plan calls for periodic
     # `samba-tool domain backup` writes into a separate NAS path (not in
     # this migration arc; tracked as future hardening work).
-    netbox-pg         = { recordsize = "16K", description = "Netbox PostgreSQL data" }
-    netbox-data       = { recordsize = "128K", description = "Netbox media + reports + scripts" }
-    netbox-redis      = { recordsize = "128K", description = "Netbox Redis AOF" }
-    forgejo-pg        = { recordsize = "16K", description = "Forgejo PostgreSQL data" }
-    forgejo-data      = { recordsize = "128K", description = "Forgejo repos + LFS + attachments + actions artifacts" }
-    kaneo-pg          = { recordsize = "16K", description = "Kaneo PostgreSQL data" }
+    netbox-pg    = { recordsize = "16K", description = "Netbox PostgreSQL data" }
+    netbox-data  = { recordsize = "128K", description = "Netbox media + reports + scripts" }
+    netbox-redis = { recordsize = "128K", description = "Netbox Redis AOF" }
+    forgejo-pg   = { recordsize = "16K", description = "Forgejo PostgreSQL data" }
+    forgejo-data = { recordsize = "128K", description = "Forgejo repos + LFS + attachments + actions artifacts" }
+    kaneo-pg     = { recordsize = "16K", description = "Kaneo PostgreSQL data" }
     # Forgejo Actions runner: only the registration file (.runner) + rendered
     # config live here (small, rarely written). The dind data-root and CI
     # cache/workdir stay on node-local ephemeral disk — NOT NFS — because
     # overlayfs does not work on NFS. 128K is fine for the tiny state here.
-    forgejo-runner    = { recordsize = "128K", description = "Forgejo Actions runner registration + config" }
+    forgejo-runner = { recordsize = "128K", description = "Forgejo Actions runner registration + config" }
     # traefik intentionally omitted — Traefik mints its own TLS cert from
     # Vault PKI via a Nomad template stanza, no shared filesystem needed.
     # See terraform/services/templates/traefik.nomad.hcl.tpl.
-    uptime-kuma       = { recordsize = "128K", description = "Uptime Kuma embedded MariaDB" }
-    docs              = { recordsize = "128K", description = "MkDocs build artifacts" }
+    uptime-kuma = { recordsize = "128K", description = "Uptime Kuma embedded MariaDB" }
+    docs        = { recordsize = "128K", description = "MkDocs build artifacts" }
     # LAM has three distinct mount paths: apache+php config (image-provided),
     # the LAM server profile (lam.conf — the only one with real state), and
     # PHP sessions (ephemeral). Nomad CSI has no subpath semantics so each
     # gets its own dataset rather than three subdirs of one share.
-    lam-config        = { recordsize = "128K", description = "LAM apache/php config (mostly image defaults)" }
-    lam-profile       = { recordsize = "128K", description = "LAM server profile (lam.conf + admin bind)" }
-    lam-session       = { recordsize = "128K", description = "LAM PHP sessions (ephemeral)" }
+    lam-config  = { recordsize = "128K", description = "LAM apache/php config (mostly image defaults)" }
+    lam-profile = { recordsize = "128K", description = "LAM server profile (lam.conf + admin bind)" }
+    lam-session = { recordsize = "128K", description = "LAM PHP sessions (ephemeral)" }
   }
 
   # Look up the NAS that provides cluster_state by name in var.nas_servers.
