@@ -1278,8 +1278,15 @@ function detectBootstrapChanges() {
   # --- HA settings ---
   local bs_dns_ha; bs_dns_ha=$(yamlGet ha_dns_enabled 2>/dev/null || echo "false")
   local bs_traefik_ha; bs_traefik_ha=$(yamlGet ha_traefik_enabled 2>/dev/null || echo "false")
-  local tf_dns_ha; tf_dns_ha=$(grep -c "^enable_dns_ha_vip.*=.*true" "$SCRIPT_DIR/terraform/terraform.tfvars" 2>/dev/null || echo "0")
-  local tf_traefik_ha; tf_traefik_ha=$(grep -c "^nomad_traefik_ha_enabled.*=.*true" "$SCRIPT_DIR/terraform/terraform.tfvars" 2>/dev/null || echo "0")
+  # grep -q, not grep -c. `$(grep -c ... || echo "0")` captures BOTH grep's own
+  # "0" and the fallback "0" when there is no match, because grep -c prints 0 and
+  # still exits 1 — so the variable held the two-line string "0\n0", never
+  # compared equal to "0", and the detector reported "Disable DNS HA" on every
+  # single run even though bootstrap.yml and tfvars agreed that DNS HA was off.
+  # The Traefik line hid the same bug: its grep matches, so the || never fired.
+  local tf_dns_ha=0 tf_traefik_ha=0
+  grep -q "^enable_dns_ha_vip.*=.*true"        "$SCRIPT_DIR/terraform/terraform.tfvars" 2>/dev/null && tf_dns_ha=1
+  grep -q "^nomad_traefik_ha_enabled.*=.*true" "$SCRIPT_DIR/terraform/terraform.tfvars" 2>/dev/null && tf_traefik_ha=1
 
   if [ "$bs_dns_ha" = "true" ] && [ "$tf_dns_ha" = "0" ]; then
     changes+=("Enable DNS HA (VIP: $(yamlGet ha_dns_vip 2>/dev/null))")
