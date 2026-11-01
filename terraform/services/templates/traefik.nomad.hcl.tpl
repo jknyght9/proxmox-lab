@@ -77,9 +77,15 @@ job "traefik" {
           "--certificatesresolvers.acme.acme.dnschallenge.provider=${acme_provider}",
           "--certificatesresolvers.acme.acme.dnschallenge.resolvers=${acme_dns_resolvers}",
           "--entrypoints.websecure.http.tls=true",
-          "--entrypoints.websecure.http.tls.certresolver=acme",
-          "--entrypoints.websecure.http.tls.domains[0].main=${dns_postfix}",
-          "--entrypoints.websecure.http.tls.domains[0].sans=*.${dns_postfix}",
+          # The wildcard is requested through tls.stores.default.
+          # defaultGeneratedCert in the file provider below, NOT through
+          # entrypoint-level http.tls.certresolver/domains. Those apply only to
+          # routers that do not carry their own tls block, and every Nomad job
+          # tags `tls=true`, which makes the provider emit
+          # tls={options: default}. The entrypoint defaults were therefore
+          # skipped for every router, no router ever named the resolver, and
+          # Traefik had no domain to obtain a certificate for: acme.json stayed
+          # 0 bytes and it served CN=TRAEFIK DEFAULT CERT. Verified on v3.6.14.
 %{ endif ~}
         ]
       }
@@ -99,6 +105,28 @@ EOH
         env         = true
         perms       = "0600"
         change_mode = "restart"
+      }
+
+      # ACME's answer to the PKI branch's defaultCertificate. defaultGeneratedCert
+      # asks the resolver for ONE wildcard and installs it as the default cert for
+      # the store, so every router keeps tagging only `tls=true` and still gets a
+      # publicly-trusted cert — and only `<domain>` plus one wildcard appear in
+      # Certificate Transparency, never per-service names.
+      template {
+        data = <<EOH
+tls:
+  stores:
+    default:
+      defaultGeneratedCert:
+        resolver: acme
+        domain:
+          main: "${dns_postfix}"
+          sans:
+            - "*.${dns_postfix}"
+EOH
+        destination = "local/config/tls.yml"
+        perms       = "0644"
+        change_mode = "noop"
       }
 %{ else ~}
       # Wildcard cert (leaf + issuing CA). Lease tied to ttl below; Nomad

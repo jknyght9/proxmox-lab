@@ -135,8 +135,19 @@ function writeServicesTfvars() {
   local SERVICES_TFVARS="${SCRIPT_DIR}/terraform/services/terraform.tfvars"
   local NOMAD_ADDR="http://${VAULT_IP}:4646"
 
+  # Follow dns_backend, the same way _labResolverTarget() does for the hosts.
+  # Reading dns_primary_ipv4 unconditionally hands every Nomad container the
+  # Pi-hole VIP as its resolver — but with dns_backend=unifi no Pi-hole LXCs are
+  # deployed, so that address answers nothing. Traefik's ACME client then cannot
+  # resolve the Let's Encrypt directory and the wildcard is never issued:
+  #   dial tcp: lookup acme-staging-v02.api.letsencrypt.org on 10.1.50.4:53
   local DNS_SERVER_IP=""
-  DNS_SERVER_IP=$(sed -n 's/^dns_primary_ipv4.*=.*"\(.*\)"/\1/p' "${SCRIPT_DIR}/terraform/terraform.tfvars" 2>/dev/null || true)
+  if declare -f _labResolverTarget >/dev/null 2>&1; then
+    DNS_SERVER_IP=$(_labResolverTarget 2>/dev/null | cut -d'|' -f1)
+  fi
+  if [ -z "$DNS_SERVER_IP" ]; then
+    DNS_SERVER_IP=$(sed -n 's/^dns_primary_ipv4.*=.*"\(.*\)"/\1/p' "${SCRIPT_DIR}/terraform/terraform.tfvars" 2>/dev/null || true)
+  fi
 
   local NOMAD_IPS_HCL=""
   NOMAD_IPS_HCL=$(sed -n 's/.*"\(nomad[0-9]*\)".*ip = "\([^"]*\)".*/  \1 = "\2"/p' "${SCRIPT_DIR}/terraform/terraform.tfvars" 2>/dev/null || true)
