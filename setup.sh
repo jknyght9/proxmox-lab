@@ -541,101 +541,6 @@ function deployService() {
 }
 
 # Toggle HA — reads settings from bootstrap.yml, writes to terraform.tfvars, applies Layer 1
-function toggleHA() {
-  ensureBootstrapComplete || return 1
-
-  # Read HA settings from bootstrap.yml
-  _bootstrap_init_vars 2>/dev/null || true
-
-  local dns_ha_enabled dns_ha_vip dns_ha_router_id dns_ha_password
-  local traefik_ha_enabled traefik_ha_vip traefik_ha_router_id traefik_ha_password
-
-  dns_ha_enabled=$(yamlGet "ha_dns_enabled" 2>/dev/null || echo "false")
-  dns_ha_vip=$(yamlGet "ha_dns_vip" 2>/dev/null || echo "")
-  dns_ha_router_id=$(yamlGet "ha_dns_vrrp_router_id" 2>/dev/null || echo "51")
-  dns_ha_password=$(yamlGet "ha_dns_vrrp_password" 2>/dev/null || echo "pihole-ha")
-
-  traefik_ha_enabled=$(yamlGet "ha_traefik_enabled" 2>/dev/null || echo "false")
-  traefik_ha_vip=$(yamlGet "ha_traefik_vip" 2>/dev/null || echo "")
-  traefik_ha_router_id=$(yamlGet "ha_traefik_vrrp_router_id" 2>/dev/null || echo "53")
-  traefik_ha_password=$(yamlGet "ha_traefik_vrrp_password" 2>/dev/null || echo "traefik-ha")
-
-  if [ "$dns_ha_enabled" != "true" ] && [ "$traefik_ha_enabled" != "true" ]; then
-    error "No HA settings found in bootstrap.yml"
-    info "Add ha.dns and/or ha.traefik sections to bootstrap.yml first"
-    return 1
-  fi
-
-  local TFVARS="${SCRIPT_DIR}/terraform/terraform.tfvars"
-
-  echo
-  info "HA Configuration from bootstrap.yml:"
-  if [ "$dns_ha_enabled" = "true" ]; then
-    info "  DNS HA:     VIP=${dns_ha_vip} RouterID=${dns_ha_router_id}"
-  else
-    info "  DNS HA:     disabled"
-  fi
-  if [ "$traefik_ha_enabled" = "true" ]; then
-    info "  Traefik HA: VIP=${traefik_ha_vip} RouterID=${traefik_ha_router_id}"
-  else
-    info "  Traefik HA: disabled"
-  fi
-  echo
-
-  # Remove existing HA lines from tfvars
-  sed -i.bak '/^enable_dns_ha_vip/d; /^dns_ha_vip/d; /^dns_ha_vrrp/d; /^nomad_traefik_ha/d' "$TFVARS"
-  rm -f "$TFVARS.bak"
-
-  # Write HA settings
-  if [ "$dns_ha_enabled" = "true" ] && [ -n "$dns_ha_vip" ]; then
-    cat >> "$TFVARS" <<EOF
-
-# DNS HA (keepalived VIP)
-enable_dns_ha_vip      = true
-dns_ha_vip_address     = "${dns_ha_vip}"
-dns_ha_vrrp_router_id  = ${dns_ha_router_id}
-dns_ha_vrrp_password   = "${dns_ha_password}"
-EOF
-  fi
-
-  if [ "$traefik_ha_enabled" = "true" ] && [ -n "$traefik_ha_vip" ]; then
-    cat >> "$TFVARS" <<EOF
-
-# Traefik HA (keepalived VIP)
-nomad_traefik_ha_enabled        = true
-nomad_traefik_ha_vip            = "${traefik_ha_vip}"
-nomad_traefik_ha_vrrp_router_id = ${traefik_ha_router_id}
-nomad_traefik_ha_vrrp_password  = "${traefik_ha_password}"
-EOF
-  fi
-
-  success "HA settings written to terraform.tfvars"
-
-  # Get nomad address for apply
-  local NOMAD01_IP
-  NOMAD01_IP=$(getNomad01IP)
-  if [ -z "$NOMAD01_IP" ]; then
-    error "Cannot determine nomad01 IP — bootstrap may not have run yet"
-    return 1
-  fi
-
-  doing "Applying HA configuration (Layer 1)..."
-  tf apply -auto-approve -var "nomad_address=http://${NOMAD01_IP}:4646"
-  success "HA configuration applied"
-
-  # Update Layer 2 tfvars with VIP addresses for DNS records
-  local SERVICES_TFVARS="${SCRIPT_DIR}/terraform/services/terraform.tfvars"
-  if [ -f "$SERVICES_TFVARS" ]; then
-    sed -i.bak "s|^traefik_ha_vip.*|traefik_ha_vip = \"${traefik_ha_vip}\"|" "$SERVICES_TFVARS"
-    sed -i.bak "s|^dns_ha_vip.*|dns_ha_vip     = \"${dns_ha_vip}\"|" "$SERVICES_TFVARS"
-    rm -f "$SERVICES_TFVARS.bak"
-
-    doing "Updating DNS records with VIP addresses (Layer 2)..."
-    tf-services apply -auto-approve
-    success "DNS records updated with HA VIPs"
-  fi
-}
-
 # Enable a service toggle and apply Layer 2
 function enableService() {
   local service_name="$1"
@@ -1420,8 +1325,24 @@ function applyConfigChanges() {
   info "Applying configuration changes from bootstrap.yml..."
   echo
 
-  # Apply HA changes (reuses existing toggleHA logic)
-  toggleHA
+  # Regenerate every bootstrap-derived file, then apply. This replaces the old
+  # toggleHA() call, which hand-rolled a second copy of the HA tfvars emission
+  # that lib/bootstrap.sh:1105 already does from the same bootstrap.yml keys —
+  # two implementations of one rule, free to drift. refreshGeneratedConfigs also
+  # picks up every OTHER bootstrap.yml change, not just the HA block.
+  refreshGeneratedConfigs || { error "Could not regenerate tfvars from bootstrap.yml"; return 1; }
+
+  local NOMAD01_IP; NOMAD01_IP=$(getNomad01IP)
+  if [ -z "$NOMAD01_IP" ]; then
+    error "Cannot determine nomad01 IP — bootstrap may not have run yet"
+    return 1
+  fi
+  doing "Applying configuration (Layer 1)..."
+  tf apply -auto-approve -var "nomad_address=http://${NOMAD01_IP}:4646"
+  if [ -f "${SCRIPT_DIR}/terraform/services/terraform.tfvars" ]; then
+    doing "Applying configuration (Layer 2)..."
+    tf-services apply -auto-approve
+  fi
 
   # Update Layer 2 profile settings
   local SERVICES_TFVARS="${SCRIPT_DIR}/terraform/services/terraform.tfvars"
@@ -1451,7 +1372,6 @@ function showMenu() {
   echo
   echo -e "  ${C_BOLD}Setup${C_RESET}"
   echo "    1) Deploy all services"
-  echo "    2) Enable HA (keepalived VIPs)"
   echo
   echo -e "  ${C_BOLD}Optional Services${C_RESET}"
   echo "    3) Kasm Workspaces"
@@ -1518,7 +1438,6 @@ while true; do
 
   case $choice in
     1)  deployAll;;
-    2)  toggleHA;;
 
     # Optional services
     3)  ensureBootstrapComplete && refreshGeneratedConfigs && tf apply -auto-approve -var "deploy_kasm=true";;

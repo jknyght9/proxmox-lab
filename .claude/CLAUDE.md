@@ -55,8 +55,23 @@ $EDITOR bootstrap.yml
 ### Setup Menu Options
 ```
  1) Deploy all services           - Full deploy: Nomad, Vault, DNS, Traefik, Authentik
- 2) Enable HA (keepalived VIPs)   - Toggle HA from bootstrap.yml settings
 ```
+
+**HA is not a menu option.** Both keepalived VIPs are part of the normal deploy,
+driven entirely by `bootstrap.yml`:
+
+| bootstrap.yml block | What it brings up | Wired by |
+|---|---|---|
+| `ha_dns_*` | Pi-hole VIP | `terraform/main.tf:137` -> `lxc-pihole` |
+| `ha_traefik_*` | Traefik VIP on the Nomad VMs | `terraform/main.tf:45` -> `vm-nomad` |
+
+`lib/bootstrap.sh` emits the matching tfvars, so option 1 configures both. To
+change HA after a deploy, edit `bootstrap.yml` and re-run option 1 (or take the
+`*) Apply configuration changes` path the menu offers when it detects a diff).
+
+The old `2) Enable HA` option was removed: it re-implemented the same tfvars
+emission `lib/bootstrap.sh` already performs from the same keys — two copies of
+one rule, free to drift.
 
 ### Optional Services
 ```
