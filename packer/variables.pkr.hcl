@@ -112,7 +112,13 @@ variable "base_debian_vmid" {
   type    = number
   default = 9997
 }
+# Debian 13 "Trixie" genericcloud image. The `latest/` path tracks the current
+# point release, so a template rebuild always pulls the newest Trixie build.
+# Trixie (not Bookworm) is required for Proxmox Backup Server 4.x — the PBS
+# no-subscription repo is keyed to the guest's Debian codename, and only the
+# trixie repo carries the 4.x line (bookworm tops out at PBS 3.x). See
+# terraform/vm-pbs/main.tf (null_resource.pbs_install).
 variable "debian_image_url" {
   type    = string
-  default = "https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-amd64.qcow2"
+  default = "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2"
 }

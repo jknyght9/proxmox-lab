@@ -323,7 +323,7 @@ The `bootstrap_dns` variable specifies which DNS server containers use during in
 | 935 | Build runner (Forgejo Actions, `deploy_builder`) |
 | 9001 | Docker template (Packer, clones 9999) |
 | 9002 | Nomad template (Packer, clones 9999) |
-| 9997 | Debian 12 base template (Packer, manual build only — not used by deployAll) |
+| 9997 | Debian 13 Trixie base template (Packer, manual build only — not used by deployAll; Trixie so PBS clones get v4.x) |
 | 9998 | Fedora Cloud 42 base template (Packer, manual build only — not used by deployAll) |
 | 9999 | Ubuntu 24.04 base template (Packer) |
 

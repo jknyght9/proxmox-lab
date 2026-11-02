@@ -2,7 +2,9 @@
 # Base Debian Template Builder
 # =============================================================================
 #
-# Creates VM template 9997 (Debian 12 Bookworm cloud image) on Proxmox via SSH.
+# Creates VM template 9997 (Debian 13 Trixie cloud image) on Proxmox via SSH.
+# Trixie is required so clones get Proxmox Backup Server 4.x (the PBS repo is
+# keyed to the guest codename; bookworm only carries PBS 3.x).
 # Same pattern as build_base_ubuntu.pkr.hcl — see that file for details.
 #
 # Usage:
@@ -23,8 +25,8 @@ build {
   # previous attempt left a truncated file.
   provisioner "shell-local" {
     inline = [
-      "echo '[+] Downloading Debian 12 cloud image...'",
-      "IMG=/tmp/debian-12-cloud-amd64.qcow2",
+      "echo '[+] Downloading Debian 13 cloud image...'",
+      "IMG=/tmp/debian-13-cloud-amd64.qcow2",
       "if [ -f $IMG ] && [ \"$(stat -c%s $IMG 2>/dev/null || stat -f%z $IMG)\" -gt 100000000 ]; then",
       "  echo '    Image already downloaded, skipping'",
       "else",
@@ -44,7 +46,7 @@ build {
     inline = [
       "echo '[+] Uploading cloud image to Proxmox node...'",
       "PROXMOX_HOST=$(echo \"$PROXMOX_URL\" | sed -E 's|^https?://||; s|[:/].*$||')",
-      "scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i $SSH_KEY /tmp/debian-12-cloud-amd64.qcow2 root@$PROXMOX_HOST:/tmp/debian-12-cloud-amd64.qcow2"
+      "scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i $SSH_KEY /tmp/debian-13-cloud-amd64.qcow2 root@$PROXMOX_HOST:/tmp/debian-13-cloud-amd64.qcow2"
     ]
   }
 
@@ -75,7 +77,7 @@ build {
       VMID="$1"; STORAGE="$2"; STORAGE_TYPE="$3"; BRIDGE="$4"
       SSH_USER="$5"; SSH_PASS="$6"; SNIPPET_STORE="$${7:-local}"
       DNS_SERVER="$${8:-}"; DNS_SEARCH="$${9:-}"
-      IMAGE="/tmp/debian-12-cloud-amd64.qcow2"
+      IMAGE="/tmp/debian-13-cloud-amd64.qcow2"
 
       echo "[+] Checking for existing VM $VMID..."
       if qm status "$VMID" >/dev/null 2>&1; then
