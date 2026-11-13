@@ -26,7 +26,7 @@ job "traefik" {
       driver = "docker"
 
       config {
-        image        = "traefik:v3.6.14"
+        image        = "traefik:v3.7.18"
         network_mode = "host"
         dns_servers  = ["${dns_server}"]
 %{ if acme_enabled ~}

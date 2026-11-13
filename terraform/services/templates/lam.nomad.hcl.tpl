@@ -61,7 +61,7 @@ job "lam" {
       user = "root"
 
       config {
-        image   = "ghcr.io/ldapaccountmanager/lam:9.6.RC1"
+        image   = "ghcr.io/ldapaccountmanager/lam:9.7"
         ports   = ["http"]
         command = "/bin/bash"
         args    = ["/local/lam-bootstrap.sh"]

@@ -129,7 +129,7 @@ EOH
       driver = "docker"
 
       config {
-        image        = "codeberg.org/forgejo/forgejo:16.0.5"
+        image        = "codeberg.org/forgejo/forgejo:16.0.7"
         network_mode = "host"
       }
 
