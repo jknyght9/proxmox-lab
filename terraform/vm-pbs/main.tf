@@ -362,8 +362,18 @@ resource "null_resource" "pbs_datastore" {
 
       if ! sudo proxmox-backup-manager datastore list --output-format json 2>/dev/null \
             | jq -e --arg n "$NAME" '.[]|select(.name==$n)' >/dev/null 2>&1; then
-        echo "[+] Creating PBS datastore $NAME at $MOUNT"
-        sudo proxmox-backup-manager datastore create "$NAME" "$MOUNT"
+        # On a recreated VM the LUN still carries the previous datastore
+        # (.chunks/.gc-status survive on the external iSCSI target), so a
+        # plain `create` fails EEXIST. Adopt the existing on-disk datastore
+        # with --reuse-datastore; fall back to a fresh create on a first-ever
+        # empty LUN.
+        if sudo test -d "$MOUNT/.chunks"; then
+          echo "[+] Reusing existing datastore dir at $MOUNT"
+          sudo proxmox-backup-manager datastore create "$NAME" "$MOUNT" --reuse-datastore true
+        else
+          echo "[+] Creating PBS datastore $NAME at $MOUNT"
+          sudo proxmox-backup-manager datastore create "$NAME" "$MOUNT"
+        fi
       else
         echo "[+] PBS datastore $NAME already exists"
       fi

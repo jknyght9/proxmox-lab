@@ -187,8 +187,10 @@ variable "prune_keep" {
 
 variable "prune_schedule" {
   type        = string
+  # systemd calendar event. "daily 01:00" is INVALID (the keyword "daily"
+  # must stand alone); use a bare "HH:MM" for a daily run, or "sat 02:00".
   description = "PBS prune-job schedule (systemd calendar event)"
-  default     = "daily 01:00"
+  default     = "01:00"
 }
 
 # --- HA ---------------------------------------------------------------------
