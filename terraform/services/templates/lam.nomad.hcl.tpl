@@ -72,6 +72,11 @@ job "lam" {
     task "seed-config" {
       driver = "docker"
 
+      # Same as the lam task below: the image's default user cannot write to
+      # these NFS-backed volumes, so the seed fails with "Permission denied"
+      # on every file.
+      user = "root"
+
       lifecycle {
         hook    = "prestart"
         sidecar = false
@@ -103,7 +108,10 @@ seed() {
   src="$1"; dst="$2"
   if [ -z "$(ls -A "$dst" 2>/dev/null)" ]; then
     echo "[+] seeding $dst from $src"
-    cp -an "$src"/. "$dst"/
+    # -r not -a: -a implies -p, and preserving ownership/timestamps onto an
+    # NFS export fails with "Operation not permitted" even as root. Only the
+    # file contents matter here; LAM fixes up ownership itself at startup.
+    cp -rn "$src"/. "$dst"/
   else
     echo "[=] $dst already populated - leaving it alone"
   fi
