@@ -187,6 +187,8 @@ CLOUD_INIT
         "${var.snippet_storage}" \
         "${var.dns_server}" \
         "${var.dns_postfix}" \
+        "${var.ubuntu_image_url}" \
+        "${var.ubuntu_version}" \
         <<'REMOTE_SCRIPT'
       set -euo pipefail
 
@@ -199,6 +201,8 @@ CLOUD_INIT
       SNIPPET_STORE="$${7:-local}"
       DNS_SERVER="$${8:-}"
       DNS_SEARCH="$${9:-}"
+      IMAGE_URL="$${10:-}"
+      DISTRO_VERSION="$${11:-}"
       IMAGE="/tmp/noble-server-cloudimg-amd64.img"
 
       echo "[+] Checking for existing VM $VMID..."
@@ -259,6 +263,33 @@ CLOUD_INIT
 
       echo "[+] Cleaning up image..."
       rm -f "$IMAGE"
+
+      # Stamp provenance into the name and the notes BEFORE converting, so the
+      # template is self-describing and nobody has to clone it to find out what
+      # it is. The release date comes from the image's own Last-Modified header,
+      # so it is the publisher's date, not ours.
+      echo "[+] Stamping distro, version and release date..."
+      REL_HDR=$(curl -sI --max-time 20 "$IMAGE_URL" 2>/dev/null \
+                | awk 'tolower($1)=="last-modified:"{sub(/^[^:]*: */,""); print}' | tr -d '\r')
+      REL_STAMP=$(date -u -d "$REL_HDR" +%Y%m%d 2>/dev/null || echo "unknown")
+      REL_ISO=$(date -u -d "$REL_HDR" +%Y-%m-%d 2>/dev/null || echo "unknown")
+      IMG_SHA=$(sha256sum "$IMAGE" 2>/dev/null | cut -d" " -f1)
+
+      qm set "$VMID" --name "ubuntu-$DISTRO_VERSION-base"
+      qm set "$VMID" --description "$(printf '%s\n' \
+        "# Ubuntu $DISTRO_VERSION base template" \
+        "" \
+        "| | |" \
+        "|---|---|" \
+        "| Distro | Ubuntu |" \
+        "| Version | $DISTRO_VERSION |" \
+        "| Image released | $REL_ISO |" \
+        "| Built | $(date -u +%Y-%m-%dT%H:%M:%SZ) |" \
+        "| Source | $IMAGE_URL |" \
+        "| SHA256 | $IMG_SHA |" \
+        "" \
+        "Built by packer/build_base_ubuntu.pkr.hcl. Parent of the 98xx server templates." \
+        )"
 
       echo "[+] Converting to template..."
       qm template "$VMID"

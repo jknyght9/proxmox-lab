@@ -70,11 +70,15 @@ build {
         "${var.snippet_storage}" \
         "${var.dns_server}" \
         "${var.dns_postfix}" \
+        "${var.debian_image_url}" \
+        "${var.debian_version}" \
         <<'REMOTE_SCRIPT'
       set -euo pipefail
       VMID="$1"; STORAGE="$2"; STORAGE_TYPE="$3"; BRIDGE="$4"
       SSH_USER="$5"; SSH_PASS="$6"; SNIPPET_STORE="$${7:-local}"
       DNS_SERVER="$${8:-}"; DNS_SEARCH="$${9:-}"
+      IMAGE_URL="$${10:-}"
+      DISTRO_VERSION="$${11:-}"
       IMAGE="/tmp/debian-12-cloud-amd64.qcow2"
 
       echo "[+] Checking for existing VM $VMID..."
@@ -112,6 +116,32 @@ build {
       rm -f "$IMAGE"
 
       echo "[+] Converting to template..."
+      # Stamp provenance into the name and notes before converting, so the
+      # template is self-describing — no cloning required to identify it. The
+      # release date is the publisher's own Last-Modified, not our build time.
+      echo "[+] Stamping distro, version and release date..."
+      REL_HDR=$(curl -sI --max-time 20 "$IMAGE_URL" 2>/dev/null \
+                | awk 'tolower($1)=="last-modified:"{sub(/^[^:]*: */,""); print}' | tr -d '\r')
+      REL_STAMP=$(date -u -d "$REL_HDR" +%Y%m%d 2>/dev/null || echo "unknown")
+      REL_ISO=$(date -u -d "$REL_HDR" +%Y-%m-%d 2>/dev/null || echo "unknown")
+      IMG_SHA=$(sha256sum "$IMG" 2>/dev/null | cut -d" " -f1)
+
+      qm set "$VMID" --name "debian-$DISTRO_VERSION-base"
+      qm set "$VMID" --description "$(printf '%s\n' \
+        "# Debian $DISTRO_VERSION base template" \
+        "" \
+        "| | |" \
+        "|---|---|" \
+        "| Distro | Debian |" \
+        "| Version | $DISTRO_VERSION |" \
+        "| Image released | $REL_ISO |" \
+        "| Built | $(date -u +%Y-%m-%dT%H:%M:%SZ) |" \
+        "| Source | $IMAGE_URL |" \
+        "| SHA256 | $IMG_SHA |" \
+        "" \
+        "Built by packer/build_base_debian.pkr.hcl. Manual build only - not used by deployAll." \
+        )"
+
       qm template "$VMID"
       echo "[+] Base Debian template $VMID created successfully"
       REMOTE_SCRIPT

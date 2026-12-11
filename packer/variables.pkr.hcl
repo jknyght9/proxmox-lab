@@ -116,3 +116,20 @@ variable "debian_image_url" {
   type    = string
   default = "https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-amd64.qcow2"
 }
+
+# Distro versions stamped into the template name and notes. The release DATE is
+# read from the image's Last-Modified header at build time, so it is never a
+# guess; the version itself cannot be read without mounting the image, which is
+# not portable across storage backends, so it lives here.
+variable "ubuntu_version" {
+  type    = string
+  default = "24.04"
+}
+variable "debian_version" {
+  type    = string
+  default = "12"
+}
+variable "fedora_version" {
+  type    = string
+  default = "42"
+}

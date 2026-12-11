@@ -339,9 +339,36 @@ The `bootstrap_dns` variable specifies which DNS server containers use during in
 | 9701 | Workstation templates (97xx band — win10gold) |
 | 9801 | Docker server template (Packer, clones the Ubuntu base) |
 | 9802 | Nomad server template (Packer, clones the Ubuntu base) |
-| 9997 | Debian 12 base template (Packer, manual build only — not used by deployAll) |
-| 9998 | Fedora Cloud 42 base template (Packer, manual build only — not used by deployAll) |
-| 9999 | Ubuntu 24.04 base template (Packer) |
+| 9997 | `debian-<ver>-base` (Packer, manual build only — not used by deployAll) |
+| 9998 | `fedora-<ver>-base` (Packer, manual build only — not used by deployAll) |
+| 9999 | `ubuntu-<ver>-base` (Packer, parent of the 98xx server templates) |
+
+**Base template naming and notes.** A 99xx template is named
+`<distro>-<version>-base` — no datestamp, so the name is stable across
+rebuilds. Provenance goes in the VM's **notes** instead, written by the build
+before `qm template`:
+
+| field | source |
+|---|---|
+| Distro, Version | `var.<distro>_version` (cannot be read from the image without mounting it, which is not portable across storage backends) |
+| Image released | the image's own `Last-Modified` header, fetched at build time — the publisher's date, never ours |
+| Built | build timestamp |
+| Source | the exact image URL used |
+| SHA256 | `sha256sum` of the downloaded image |
+
+So `qm config <vmid>` identifies a template completely. Reading it needs no
+clone — a clone boots to a serial-console login and tells you nothing, because
+`vga: serial0` means there is no scrollback to replay.
+
+To identify a template built before this stamping existed, map its base
+snapshot read-only rather than cloning:
+
+```bash
+rbd map <pool>/base-<vmid>-disk-0@__base__ --read-only   # then mount ro and read /etc/os-release
+```
+
+Fedora Cloud puts its root on a **btrfs** subvolume (p1 BIOS boot, p2 ESP,
+p3 ext4 /boot, p4 btrfs), so mounting p1 finds nothing.
 
 **VMID bands.** `9xxx` is templates. Within it: `99xx` base cloud images (the
 parents of everything else), `98xx` server templates, `97xx` workstation
