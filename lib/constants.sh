@@ -41,6 +41,18 @@ VMID_KASM=930
 # Builds of the newest upstream release are allocated by counting DOWN from
 # VMID_BASE_BAND_TOP into the free slots below the pins, so trying a new
 # release never destroys the baseline a deploy depends on.
+#
+# The band is laid out in GENERATIONS of one slot per distro, each distro
+# always in the same column, ordered so that ASCENDING VMID reads
+# alphabetically (which is how the PVE list sorts by default):
+#
+#   gen 0   9999 ubuntu   9998 fedora   9997 debian   <- these three pins
+#   gen 1   9996 ubuntu   9995 fedora   9994 debian
+#   gen 2   9993 ubuntu   9992 fedora   9991 debian
+#
+# The pins below ARE generation 0 of that formula; _allocateLatestVmid in
+# lib/proxmox/rebuildBaseTemplates.sh computes the rest and never hands out
+# generation 0.
 VMID_BASE_UBUNTU=9999
 VMID_BASE_FEDORA=9998
 VMID_BASE_DEBIAN=9997

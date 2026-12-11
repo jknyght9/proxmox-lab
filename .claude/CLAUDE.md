@@ -345,7 +345,7 @@ The `bootstrap_dns` variable specifies which DNS server containers use during in
 | 9701 | Workstation templates (97xx band — win10gold) |
 | 9801 | Docker server template (Packer, clones the Ubuntu base) |
 | 9802 | Nomad server template (Packer, clones the Ubuntu base) |
-| 9900-9996 | Trial builds of the newest upstream release, allocated downward from 9996 by `d25`/`d26` |
+| 9900-9996 | Trial builds of the newest upstream release, allocated downward from 9996 by `d25`/`d26` (9996 ubuntu, 9995 fedora, 9994 debian, then 9993/9992/9991, ...) |
 | 9997 | `debian-<ver>-base` — PINNED (Packer, manual build only — not used by deployAll) |
 | 9998 | `fedora-<ver>-base` — PINNED (Packer, manual build only — not used by deployAll) |
 | 9999 | `ubuntu-<ver>-base` — PINNED (Packer, parent of the 98xx server templates) |
@@ -392,13 +392,30 @@ templates.
 
 Inside `99xx` the three PINNED bases sit at the top (9997-9999) and never move,
 because the 98xx server templates clone from `VMID_BASE_UBUNTU`. A build of the
-newest upstream release is allocated by counting DOWN from 9996 into the free
-slots below them, so trying a new release never destroys the baseline a deploy
-depends on — the two coexist and you can clone either. Repeating `d25` for the
-same distro REUSES that distro's existing trial slot (matched by the
-`<distro>-*-base` name) rather than walking a VMID further down the band each
-time. Promotion is a two-step you do on purpose: commit the new pin, then
-rebuild the pinned slot with `d22`/`d23`. `90xx` is NOT this project's — operator-owned images live there and
+newest upstream release is allocated below them, so trying a new release never
+destroys the baseline a deploy depends on — the two coexist and you can clone
+either.
+
+The band is laid out in **generations** of one slot per distro, each distro
+always in the same column, ordered so **ascending VMID reads alphabetically**
+(PVE's default sort):
+
+```
+gen 0   9999 ubuntu-<pin>    9998 fedora-<pin>    9997 debian-<pin>
+gen 1   9996 ubuntu-<new>    9995 fedora-<new>    9994 debian-<new>
+gen 2   9993 ubuntu-...      9992 fedora-...      9991 debian-...
+```
+
+Generation 0 IS `VMID_BASE_{UBUNTU,FEDORA,DEBIAN}`, so the pins are the same
+formula; `_allocateLatestVmid` never hands out generation 0. Rank comes from
+`BASE_BUILDS` sorted in reverse, so the column order follows that list rather
+than a hardcoded table.
+
+Repeating `d25` for the same distro REUSES that distro's column (it matches
+`<distro>-*-base` there), rather than walking a VMID further down the band each
+time. It falls to the next generation only if its column is taken by something
+that is not one of its own templates. Promotion is a two-step you do on
+purpose: commit the new pin, then rebuild the pinned slot with `d22`/`d23`. `90xx` is NOT this project's — operator-owned images live there and
 must be left alone. The bands are declared in `lib/constants.sh`; the Terraform
 modules take theirs as `var.template_vmid` and Packer reads
 `var.base_ubuntu_vmid`, so a band can move without editing clone blocks.

@@ -143,35 +143,55 @@ for r in rs:
 " 2>/dev/null
 }
 
+# Position of <distro> within a generation, counting down from the top.
+# REVERSE alphabetical, so that ASCENDING VMID reads alphabetically - which is
+# how the PVE list is sorted by default. Derived from BASE_BUILDS rather than
+# hardcoded, so the order follows the list.
+function _baseDistroRank() {
+  local distro="$1" i=0 d
+  for d in $(printf '%s\n' "${BASE_BUILDS[@]}" | sort -r); do
+    [ "$d" = "$distro" ] && { printf '%s' "$i"; return 0; }
+    i=$((i + 1))
+  done
+  return 1
+}
+
 # _allocateLatestVmid <distro> <inventory>
-# Where a LATEST build of <distro> goes. Never a pinned VMID: those hold the
-# baseline the 98xx server templates clone from, so trying a new release must
-# not destroy them.
+# Where a LATEST build of <distro> goes.
 #
-# Reuse before allocate. If this distro already has a non-pinned template in
-# the band, its slot is reused, so building the newest release repeatedly
-# replaces the previous attempt instead of walking down the band one VMID per
-# build. Otherwise take the highest free slot, counting down from the top.
+# The band is laid out in GENERATIONS of one slot per distro, counting down
+# from the top, each distro always in the same column:
+#
+#   gen 0   9999 ubuntu   9998 fedora   9997 debian   <- the PINNED bases
+#   gen 1   9996 ubuntu   9995 fedora   9994 debian
+#   gen 2   9993 ubuntu   9992 fedora   9991 debian
+#
+# Generation 0 is exactly VMID_BASE_{UBUNTU,FEDORA,DEBIAN}, so the pins are
+# this same formula - they are never handed out here, because they hold the
+# baseline the 98xx server templates clone from.
+#
+# A distro takes the first generation at or below 1 whose own column is either
+# free or already holds one of its trial templates. Reusing its column means
+# running d25 repeatedly replaces that distro'"'"'s previous trial instead of
+# walking down the band, and keeps every generation alphabetical by VMID.
 function _allocateLatestVmid() {
   local distro="$1" inv="$2"
-  local pins=" ${VMID_BASE_UBUNTU:-9999} ${VMID_BASE_FEDORA:-9998} ${VMID_BASE_DEBIAN:-9997} "
-  local v n
+  local rank; rank=$(_baseDistroRank "$distro") || {
+    error "'$distro' is not in BASE_BUILDS — cannot place it in the band"; return 1
+  }
+  local stride=${#BASE_BUILDS[@]}
+  local top=${VMID_BASE_BAND_TOP:-9999}
+  local floor=${VMID_BASE_BAND_FLOOR:-9900}
+  local g slot occupant
 
-  while read -r v n; do
-    [ -z "$v" ] && continue
-    case "$pins" in *" $v "*) continue ;; esac
-    case "$n" in "$distro"-*-base) printf '%s' "$v"; return 0 ;; esac
-  done <<<"$inv"
-
-  local used; used=$(printf '%s\n' "$inv" | awk 'NF {print $1}')
-  for ((v = ${VMID_BASE_BAND_TOP:-9999}; v >= ${VMID_BASE_BAND_FLOOR:-9900}; v--)); do
-    case "$pins" in *" $v "*) continue ;; esac
-    printf '%s\n' "$used" | grep -qx "$v" && continue
-    printf '%s' "$v"
-    return 0
+  for ((g = 1; top - g * stride - rank >= floor; g++)); do
+    slot=$((top - g * stride - rank))
+    occupant=$(printf '%s\n' "$inv" | awk -v v="$slot" '$1 == v { print $2; exit }')
+    [ -z "$occupant" ] && { printf '%s' "$slot"; return 0; }
+    case "$occupant" in "$distro"-*-base) printf '%s' "$slot"; return 0 ;; esac
   done
 
-  error "No free VMID left in the ${VMID_BASE_BAND_FLOOR:-9900}-${VMID_BASE_BAND_TOP:-9999} base band"
+  error "No free slot for $distro in the $floor-$top base band"
   return 1
 }
 
