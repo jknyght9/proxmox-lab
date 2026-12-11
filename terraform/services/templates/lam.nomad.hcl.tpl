@@ -52,6 +52,79 @@ job "lam" {
       attachment_mode = "file-system"
     }
 
+    # Seed the two config volumes from the image before LAM starts.
+    #
+    # Both CSI volumes mount OVER directories that ship populated in the
+    # image: "config" over /etc/ldap-account-manager (apache.conf, nginx.conf
+    # and the config.cfg that start.sh edits in place) and "profile" over
+    # /var/lib/ldap-account-manager/config (unix.sample.conf and friends,
+    # which start.sh copies to lam.conf on first run). Docker copies image
+    # content into an empty NAMED volume, but never into a CSI or bind mount,
+    # so on a first deploy both directories are empty and the entrypoint dies:
+    #   ls: cannot access '/var/lib/ldap-account-manager/config/lam.conf'
+    #   cp: cannot stat '/var/lib/ldap-account-manager/config/unix.sample.conf'
+    # followed by exit 1, two restarts, and "Exceeded allowed attempts".
+    #
+    # This task mounts the SAME volumes at paths that shadow nothing, so the
+    # image's own copies are readable, and seeds each one only if it is empty.
+    # cp -n never overwrites, so an existing deployment's config survives and
+    # re-running is harmless.
+    task "seed-config" {
+      driver = "docker"
+
+      lifecycle {
+        hook    = "prestart"
+        sidecar = false
+      }
+
+      config {
+        image   = "ghcr.io/ldapaccountmanager/lam:9.6.RC1"
+        command = "/bin/bash"
+        args    = ["/local/seed.sh"]
+      }
+
+      volume_mount {
+        volume      = "config"
+        destination = "/seed/etc"
+        read_only   = false
+      }
+      volume_mount {
+        volume      = "profile"
+        destination = "/seed/profile"
+        read_only   = false
+      }
+
+      template {
+        data = <<EOH
+#!/bin/bash
+set -euo pipefail
+
+seed() {
+  src="$1"; dst="$2"
+  if [ -z "$(ls -A "$dst" 2>/dev/null)" ]; then
+    echo "[+] seeding $dst from $src"
+    cp -an "$src"/. "$dst"/
+  else
+    echo "[=] $dst already populated - leaving it alone"
+  fi
+}
+
+seed /etc/ldap-account-manager            /seed/etc
+seed /var/lib/ldap-account-manager/config /seed/profile
+
+echo "[+] seed complete"
+ls -1 /seed/etc /seed/profile
+EOH
+        destination = "local/seed.sh"
+        perms       = "0755"
+      }
+
+      resources {
+        cpu    = 100
+        memory = 128
+      }
+    }
+
     task "lam" {
       driver = "docker"
 
