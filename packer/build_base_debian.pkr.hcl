@@ -121,13 +121,23 @@ build {
 
       echo "[+] Converting to template..."
       # Stamp provenance into the name and notes before converting, so the
-      # template is self-describing — no cloning required to identify it. The
-      # release date is the publisher's own Last-Modified, not our build time.
-      echo "[+] Stamping distro, version and release date..."
-      REL_HDR=$(curl -sI --max-time 20 "$IMAGE_URL" 2>/dev/null \
-                | awk 'tolower($1)=="last-modified:"{sub(/^[^:]*: */,""); print}' | tr -d '\r')
-      REL_STAMP=$(date -u -d "$REL_HDR" +%Y%m%d 2>/dev/null || echo "unknown")
-      REL_ISO=$(date -u -d "$REL_HDR" +%Y-%m-%d 2>/dev/null || echo "unknown")
+      # template is self-describing - no cloning required to identify it.
+      #
+      # Provenance comes from the per-image JSON sidecar the publisher ships
+      # next to the qcow2 (.items[].data.info.version). Last-Modified is NOT
+      # used: cloud.debian.org's 'latest/' is fronted by mirrors that report
+      # their own sync time, which stamped our build date as the release date.
+      # The YYYYMMDD-N shape is unique to that field, so no jq is needed -
+      # package versions in the same file never match it.
+      echo "[+] Probing publisher provenance..."
+      IMG_BUILD=$(curl -sf --max-time 20 "$${IMAGE_URL%.qcow2}.json" 2>/dev/null \
+                  | grep -oE '"version": *"[0-9]{8}-[0-9]+"' | head -1 \
+                  | grep -oE '[0-9]{8}-[0-9]+')
+      case "$IMG_BUILD" in
+        [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*)
+          REL_ISO="$${IMG_BUILD:0:4}-$${IMG_BUILD:4:2}-$${IMG_BUILD:6:2}" ;;
+        *) REL_ISO="unknown" ;;
+      esac
 
       qm set "$VMID" --name "debian-$DISTRO_VERSION-base"
       qm set "$VMID" --description "$(printf '%s\n' \
@@ -137,7 +147,8 @@ build {
         "|---|---|" \
         "| Distro | Debian |" \
         "| Version | $DISTRO_VERSION |" \
-        "| Image released | $REL_ISO |" \
+        "| Image build | $${IMG_BUILD:-unknown} |" \
+        "| Image released | $${REL_ISO:-unknown} |" \
         "| Built | $(date -u +%Y-%m-%dT%H:%M:%SZ) |" \
         "| Source | $IMAGE_URL |" \
         "| SHA256 | $${IMG_SHA:-unknown} |" \

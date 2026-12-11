@@ -117,10 +117,14 @@ variable "debian_image_url" {
   default = "https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-amd64.qcow2"
 }
 
-# Distro versions stamped into the template name and notes. The release DATE is
-# read from the image's Last-Modified header at build time, so it is never a
-# guess; the version itself cannot be read without mounting the image, which is
-# not portable across storage backends, so it lives here.
+# Distro versions stamped into the template name and notes. These are PINS: the
+# known-good version a normal rebuild (--dev -> d22/d23) uses. --dev -> d25/d26
+# ask each publisher what is current and override them for one run, so bumping
+# the project's baseline stays a deliberate commit here.
+#
+# The version cannot be read from the image without mounting it, which is not
+# portable across storage backends, so it lives here. The publisher's build id
+# and release date ARE probed at build time - see each build's provenance block.
 variable "ubuntu_version" {
   type    = string
   default = "24.04"

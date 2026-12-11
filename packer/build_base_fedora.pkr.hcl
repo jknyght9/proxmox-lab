@@ -124,12 +124,20 @@ build {
 
       echo "[+] Converting to template..."
       # Stamp provenance into the name and notes before converting, so the
-      # template is self-describing — no cloning required to identify it. The
-      # release date is the publisher's own Last-Modified, not our build time.
-      echo "[+] Stamping distro, version and release date..."
-      REL_HDR=$(curl -sI --max-time 20 "$IMAGE_URL" 2>/dev/null \
+      # template is self-describing - no cloning required to identify it.
+      #
+      # The build id is the compose id in the publisher's own filename
+      # (Fedora-Cloud-Base-Generic-44-1.7...). The date is read from
+      # dl.fedoraproject.org, the canonical host: download.fedoraproject.org is
+      # a mirror redirector and returns the MIRROR's sync time, which stamped
+      # today's date on an image published in April.
+      echo "[+] Probing publisher provenance..."
+      IMG_BUILD=$(basename "$IMAGE_URL" \
+                  | sed -n 's/^Fedora-Cloud-Base-Generic-\([0-9][0-9.-]*\)\.x86_64\.qcow2$/\1/p')
+      CANON_URL=$(printf '%s' "$IMAGE_URL" \
+                  | sed 's#//download\.fedoraproject\.org/#//dl.fedoraproject.org/#')
+      REL_HDR=$(curl -sI --max-time 20 "$CANON_URL" 2>/dev/null \
                 | awk 'tolower($1)=="last-modified:"{sub(/^[^:]*: */,""); print}' | tr -d '\r')
-      REL_STAMP=$(date -u -d "$REL_HDR" +%Y%m%d 2>/dev/null || echo "unknown")
       REL_ISO=$(date -u -d "$REL_HDR" +%Y-%m-%d 2>/dev/null || echo "unknown")
 
       qm set "$VMID" --name "fedora-$DISTRO_VERSION-base"
@@ -140,7 +148,8 @@ build {
         "|---|---|" \
         "| Distro | Fedora |" \
         "| Version | $DISTRO_VERSION |" \
-        "| Image released | $REL_ISO |" \
+        "| Image build | $${IMG_BUILD:-unknown} |" \
+        "| Image released | $${REL_ISO:-unknown} |" \
         "| Built | $(date -u +%Y-%m-%dT%H:%M:%SZ) |" \
         "| Source | $IMAGE_URL |" \
         "| SHA256 | $${IMG_SHA:-unknown} |" \

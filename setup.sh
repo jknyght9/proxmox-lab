@@ -32,6 +32,7 @@ source "$SCRIPT_DIR/lib/proxmox/purgeClusterResources.sh"
 source "$SCRIPT_DIR/lib/proxmox/selectSharedStorage.sh"
 source "$SCRIPT_DIR/lib/proxmox/ssh.sh"
 source "$SCRIPT_DIR/lib/proxmox/templateHelpers.sh"
+source "$SCRIPT_DIR/lib/proxmox/latestImages.sh"
 source "$SCRIPT_DIR/lib/proxmox/rebuildBaseTemplates.sh"
 
 source "$SCRIPT_DIR/lib/packerHelpers.sh"
@@ -1464,8 +1465,10 @@ function showMenu() {
     echo "  d19) Deploy Forgejo Actions runner (CI executor)"
     echo "  d20) Deploy Pulse monitoring (Layer 1 mints RO PVE token → Vault, then Layer 2 job)"
     echo "  d21) Deploy build-runner VM (Forgejo Actions, label build-large, host Docker)"
-  echo "  d22) Rebuild ALL base templates (99xx) from the latest published images"
+  echo "  d22) Rebuild ALL base templates (99xx) at the PINNED versions"
   echo "  d23) Rebuild one base template          - d23 ubuntu | debian | fedora"
+  echo "  d25) Build base templates at the LATEST published versions (asks upstream)"
+  echo "  d26) Build one base template at its LATEST version"
   echo "  d24) Bootstrap only                     - keys, API token, tfvars/pkrvars; no deploy"
   fi
   echo
@@ -1540,6 +1543,15 @@ while true; do
     # keys, recreates the API token, regenerates service-passwords.json, tfvars and
     # pkrvars, and writes the marker. It touches no guests.
     d24|D24) if [ "$DEV_MODE" = true ]; then runBootstrap; else error "Invalid option"; fi;;
+
+    # d22/d23 build the versions pinned in packer/variables.pkr.hcl. d25/d26 ask
+    # each publisher what is current and build that instead, overriding the pins
+    # for one run; the pin lines to commit are printed afterwards.
+    d25|D25) if [ "$DEV_MODE" = true ]; then buildLatestBaseTemplates;                               else error "Invalid option"; fi;;
+    d26|D26) if [ "$DEV_MODE" = true ]; then
+               read -rp "$(question "  Which base? [ubuntu|debian|fedora]: ")" _which
+               buildLatestBaseTemplates "$_which"
+             else error "Invalid option"; fi;;
 
     # Config change apply
     \*) if [ "$CONFIG_CHANGES_DETECTED" = "true" ]; then applyConfigChanges; else error "No changes detected"; fi;;

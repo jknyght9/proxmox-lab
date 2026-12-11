@@ -105,8 +105,11 @@ one rule, free to drift.
  d9) Deploy Traefik only          - Targeted Layer 2
 d10) Deploy Authentik only        - Targeted Layer 2 (two-phase)
 d11) Rebuild DNS records          - Targeted Layer 2
-d22) Rebuild ALL base templates   - 99xx, forced, from the latest published images
+d22) Rebuild ALL base templates   - 99xx, forced, at the PINNED versions
 d23) Rebuild one base template    - prompts for ubuntu | debian | fedora
+d24) Bootstrap only               - keys, API token, tfvars/pkrvars; no deploy
+d25) Build ALL base templates at the LATEST published versions (asks upstream)
+d26) Build one base template at its LATEST version
 ```
 
 **Note:** To change network/HA/DNS settings, edit `bootstrap.yml` and re-run option 1
@@ -353,10 +356,19 @@ before `qm template`:
 | field | source |
 |---|---|
 | Distro, Version | `var.<distro>_version` (cannot be read from the image without mounting it, which is not portable across storage backends) |
-| Image released | the image's own `Last-Modified` header, fetched at build time — the publisher's date, never ours |
+| Image build | the publisher's own build id: Ubuntu's `build-info.txt` serial, Debian's per-image `.json` sidecar (`info.version`), Fedora's compose id from the filename |
+| Image released | derived from that build id (Ubuntu/Debian), or `Last-Modified` from `dl.fedoraproject.org` |
 | Built | build timestamp |
 | Source | the exact image URL used |
 | SHA256 | `sha256sum` of the downloaded image |
+
+**Do not read the release date from the image's `Last-Modified` header.** Only
+`cloud-images.ubuntu.com` serves its image directly. `cloud.debian.org/...latest/`
+and `download.fedoraproject.org` are mirrors and a redirector, and both report
+their own sync time — that stamped our build date (2026-12-11) on a Debian image
+published 2026-12-09 and a Fedora image published 2026-04-22. Each build now
+probes the publisher's own metadata instead, and records `unknown` rather than a
+plausible wrong date.
 
 So `qm config <vmid>` identifies a template completely. Reading it needs no
 clone — a clone boots to a serial-console login and tells you nothing, because
@@ -382,8 +394,16 @@ modules take theirs as `var.template_vmid` and Packer reads
 Note the purge removes only the `98xx` server templates. Base images in `99xx`
 survive by design, which also means re-running option 1 never refreshes them —
 `deployAll` builds a base only when its VMID is absent. **`--dev -> d22`** (all)
-or **`d23`** (one) force a rebuild against the latest published image; that is
-the only way a base moves forward.
+or **`d23`** (one) force a rebuild at the versions pinned in
+`packer/variables.pkr.hcl`; **`d25`**/**`d26`** instead ask each publisher what
+is current and build that, overriding the pins for one run and printing the pin
+lines to commit. Those four are the only way a base moves forward.
+
+Discovery sources, one per distro, never a directory-listing guess at which
+release is newest (`lib/proxmox/latestImages.sh`): Ubuntu's
+`meta-release-lts` feed filtered to `Supported: 1`, Debian's
+`dists/stable/Release`, and the highest numbered directory under Fedora's
+`releases/` (Fedora has no LTS and no stable pointer).
 
 Rebuilding a base is safe with guests running — they are full clones, not
 linked. But it does not update them: a refreshed base only affects guests

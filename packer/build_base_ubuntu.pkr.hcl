@@ -268,15 +268,22 @@ CLOUD_INIT
       IMG_SHA=$(sha256sum "$IMAGE" 2>/dev/null | cut -d" " -f1 || true)
       rm -f "$IMAGE"
 
-      # Stamp provenance into the name and the notes BEFORE converting, so the
-      # template is self-describing and nobody has to clone it to find out what
-      # it is. The release date comes from the image's own Last-Modified header,
-      # so it is the publisher's date, not ours.
-      echo "[+] Stamping distro, version and release date..."
-      REL_HDR=$(curl -sI --max-time 20 "$IMAGE_URL" 2>/dev/null \
-                | awk 'tolower($1)=="last-modified:"{sub(/^[^:]*: */,""); print}' | tr -d '\r')
-      REL_STAMP=$(date -u -d "$REL_HDR" +%Y%m%d 2>/dev/null || echo "unknown")
-      REL_ISO=$(date -u -d "$REL_HDR" +%Y-%m-%d 2>/dev/null || echo "unknown")
+      # Stamp provenance into the name and notes BEFORE converting, so the
+      # template is self-describing and nobody has to clone it to identify it.
+      #
+      # Provenance comes from the publisher's own build-info.txt, which sits
+      # beside the image and carries the build serial. The image's
+      # Last-Modified header is NOT used: cloud-images.ubuntu.com serves the
+      # file directly today, but any mirror or redirect in front of it reports
+      # its own sync time, which stamps a confidently wrong release date.
+      echo "[+] Probing publisher provenance..."
+      IMG_BUILD=$(curl -sf --max-time 20 "$${IMAGE_URL%/*}/unpacked/build-info.txt" 2>/dev/null \
+                  | sed -n 's/^serial=//p' | head -1 | tr -d '\r')
+      case "$IMG_BUILD" in
+        [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*)
+          REL_ISO="$${IMG_BUILD:0:4}-$${IMG_BUILD:4:2}-$${IMG_BUILD:6:2}" ;;
+        *) REL_ISO="unknown" ;;
+      esac
 
       qm set "$VMID" --name "ubuntu-$DISTRO_VERSION-base"
       qm set "$VMID" --description "$(printf '%s\n' \
@@ -286,7 +293,8 @@ CLOUD_INIT
         "|---|---|" \
         "| Distro | Ubuntu |" \
         "| Version | $DISTRO_VERSION |" \
-        "| Image released | $REL_ISO |" \
+        "| Image build | $${IMG_BUILD:-unknown} |" \
+        "| Image released | $${REL_ISO:-unknown} |" \
         "| Built | $(date -u +%Y-%m-%dT%H:%M:%SZ) |" \
         "| Source | $IMAGE_URL |" \
         "| SHA256 | $${IMG_SHA:-unknown} |" \

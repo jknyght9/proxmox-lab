@@ -30,17 +30,28 @@ function _baseVmidFor() {
   esac
 }
 
-# rebuildBaseTemplates [distro ...]   (default: all three)
-function rebuildBaseTemplates() {
-  local -a want=("$@")
-  [ ${#want[@]} -eq 0 ] && want=("${BASE_BUILDS[@]}")
-
+# Reject anything that is not one of BASE_BUILDS.
+function _validateBaseBuilds() {
   local d
-  for d in "${want[@]}"; do
+  for d in "$@"; do
     case " ${BASE_BUILDS[*]} " in
       *" $d "*) ;;
       *) error "Unknown base template '$d' (expected: ${BASE_BUILDS[*]})"; return 1 ;;
     esac
+  done
+  return 0
+}
+
+# Confirm, then destroy and rebuild each requested base template.
+#   $1    label shown while building ("the latest published image", say)
+#   $2..  distros, each optionally followed by extra packer -var args as a
+#         single argument, so a caller can override the pinned version/URL.
+#         Layout is distro, args, distro, args, ... - args may be empty.
+function _runBaseBuilds() {
+  local label="$1"; shift
+  local -a want=() extra=()
+  while [ $# -gt 0 ]; do
+    want+=("$1"); extra+=("$2"); shift 2
   done
 
   ensureBootstrapComplete || return 1
@@ -48,9 +59,11 @@ function rebuildBaseTemplates() {
 
   echo
   warn "This DESTROYS and recreates these base templates:"
-  for d in "${want[@]}"; do
-    local v; v=$(_baseVmidFor "$d")
-    info "    $d  (VMID $v)  current name: $(_currentTemplateName "$v")"
+  local i v
+  for i in "${!want[@]}"; do
+    v=$(_baseVmidFor "${want[$i]}")
+    info "    ${want[$i]}  (VMID $v)  current name: $(_currentTemplateName "$v")"
+    [ -n "${extra[$i]}" ] && info "        -> ${extra[$i]}"
   done
   echo
   info "Running guests are NOT affected — they are full clones, not linked."
@@ -75,10 +88,12 @@ function rebuildBaseTemplates() {
   }
 
   local failed=()
-  for d in "${want[@]}"; do
-    doing "Rebuilding $d base template from the latest published image..."
-    if docker compose run --rm "${DC_TTY[@]}" packer build -only="base-${d}.*" . ; then
-      local v; v=$(_baseVmidFor "$d")
+  for i in "${!want[@]}"; do
+    local d="${want[$i]}"
+    doing "Rebuilding $d base template from $label..."
+    # shellcheck disable=SC2086  # overrides are deliberately word-split
+    if docker compose run --rm "${DC_TTY[@]}" packer build ${extra[$i]} -only="base-${d}.*" . ; then
+      v=$(_baseVmidFor "$d")
       success "$d rebuilt -> VMID $v, now: $(_currentTemplateName "$v")"
     else
       error "$d base build FAILED"
@@ -93,9 +108,79 @@ function rebuildBaseTemplates() {
     return 1
   fi
   success "Base templates rebuilt"
-  info "Each template's notes now carry distro, version, image release date, source URL"
-  info "and SHA256 — read them with: qm config <vmid>"
+  info "Each template's notes now carry distro, version, publisher build id, image"
+  info "release date, source URL and SHA256 — read them with: qm config <vmid>"
   return 0
+}
+
+# rebuildBaseTemplates [distro ...]   (default: all three)
+# Rebuilds against the versions PINNED in packer/variables.pkr.hcl.
+function rebuildBaseTemplates() {
+  local -a want=("$@")
+  [ ${#want[@]} -eq 0 ] && want=("${BASE_BUILDS[@]}")
+  _validateBaseBuilds "${want[@]}" || return 1
+
+  local -a pairs=() d
+  for d in "${want[@]}"; do pairs+=("$d" ""); done
+  _runBaseBuilds "the pinned image version" "${pairs[@]}"
+}
+
+# buildLatestBaseTemplates [distro ...]   (default: all three)
+# Asks each publisher what is current and builds THAT, overriding the pins for
+# this run only. The pins in packer/variables.pkr.hcl are left alone: moving
+# the project's baseline stays a deliberate commit, so the pin lines to copy
+# are printed at the end.
+function buildLatestBaseTemplates() {
+  local -a want=("$@")
+  [ ${#want[@]} -eq 0 ] && want=("${BASE_BUILDS[@]}")
+  _validateBaseBuilds "${want[@]}" || return 1
+
+  doing "Asking each publisher for its current release..."
+  local -a pairs=() summary=()
+  local d line version url pinned unresolved=0
+  for d in "${want[@]}"; do
+    if ! line=$(discoverLatestImage "$d"); then
+      error "$d — could not determine the latest version; skipping"
+      unresolved=1
+      continue
+    fi
+    read -r version url <<<"$line"
+    pinned=$(_pinnedVersionFor "$d")
+    if [ "$version" = "$pinned" ]; then
+      info "    $d  $version  (already the pinned version)"
+    else
+      info "    $d  $pinned -> $version"
+    fi
+    summary+=("$d $version $url")
+    pairs+=("$d" "-var ${d}_version=$version -var ${d}_image_url=$url")
+  done
+
+  if [ ${#pairs[@]} -eq 0 ]; then
+    error "No versions could be resolved — nothing to build"
+    return 1
+  fi
+  [ "$unresolved" = 1 ] && warn "Building only the distros that resolved."
+
+  _runBaseBuilds "its latest published version" "${pairs[@]}" || return 1
+
+  echo
+  info "Built from overrides. To make these the project's baseline, update"
+  info "packer/variables.pkr.hcl and commit:"
+  local s
+  for s in "${summary[@]}"; do
+    read -r d version url <<<"$s"
+    echo "    ${d}_version    = \"$version\""
+    echo "    ${d}_image_url  = \"$url\""
+  done
+  return 0
+}
+
+# Version currently pinned in packer/variables.pkr.hcl, for the diff above.
+function _pinnedVersionFor() {
+  awk -v want="variable \"$1_version\"" '
+    $0 ~ want { inblock = 1 }
+    inblock && /default/ { gsub(/.*= *"|"/, ""); print; exit }
+  ' "$SCRIPT_DIR/packer/variables.pkr.hcl" 2>/dev/null
 }
 
 # Current name of a template, or a placeholder when it does not exist.
