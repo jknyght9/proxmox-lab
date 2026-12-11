@@ -108,7 +108,8 @@ d11) Rebuild DNS records          - Targeted Layer 2
 d22) Rebuild ALL base templates   - 99xx, forced, at the PINNED versions
 d23) Rebuild one base template    - prompts for ubuntu | debian | fedora
 d24) Bootstrap only               - keys, API token, tfvars/pkrvars; no deploy
-d25) Build ALL base templates at the LATEST published versions (asks upstream)
+d25) Build ALL base templates at the LATEST published versions (asks upstream;
+     builds into free slots below the pins — the pinned bases are untouched)
 d26) Build one base template at its LATEST version
 ```
 
@@ -344,9 +345,10 @@ The `bootstrap_dns` variable specifies which DNS server containers use during in
 | 9701 | Workstation templates (97xx band — win10gold) |
 | 9801 | Docker server template (Packer, clones the Ubuntu base) |
 | 9802 | Nomad server template (Packer, clones the Ubuntu base) |
-| 9997 | `debian-<ver>-base` (Packer, manual build only — not used by deployAll) |
-| 9998 | `fedora-<ver>-base` (Packer, manual build only — not used by deployAll) |
-| 9999 | `ubuntu-<ver>-base` (Packer, parent of the 98xx server templates) |
+| 9900-9996 | Trial builds of the newest upstream release, allocated downward from 9996 by `d25`/`d26` |
+| 9997 | `debian-<ver>-base` — PINNED (Packer, manual build only — not used by deployAll) |
+| 9998 | `fedora-<ver>-base` — PINNED (Packer, manual build only — not used by deployAll) |
+| 9999 | `ubuntu-<ver>-base` — PINNED (Packer, parent of the 98xx server templates) |
 
 **Base template naming and notes.** A 99xx template is named
 `<distro>-<version>-base` — no datestamp, so the name is stable across
@@ -386,7 +388,17 @@ p3 ext4 /boot, p4 btrfs), so mounting p1 finds nothing.
 
 **VMID bands.** `9xxx` is templates. Within it: `99xx` base cloud images (the
 parents of everything else), `98xx` server templates, `97xx` workstation
-templates. `90xx` is NOT this project's — operator-owned images live there and
+templates.
+
+Inside `99xx` the three PINNED bases sit at the top (9997-9999) and never move,
+because the 98xx server templates clone from `VMID_BASE_UBUNTU`. A build of the
+newest upstream release is allocated by counting DOWN from 9996 into the free
+slots below them, so trying a new release never destroys the baseline a deploy
+depends on — the two coexist and you can clone either. Repeating `d25` for the
+same distro REUSES that distro's existing trial slot (matched by the
+`<distro>-*-base` name) rather than walking a VMID further down the band each
+time. Promotion is a two-step you do on purpose: commit the new pin, then
+rebuild the pinned slot with `d22`/`d23`. `90xx` is NOT this project's — operator-owned images live there and
 must be left alone. The bands are declared in `lib/constants.sh`; the Terraform
 modules take theirs as `var.template_vmid` and Packer reads
 `var.base_ubuntu_vmid`, so a band can move without editing clone blocks.
@@ -394,10 +406,12 @@ modules take theirs as `var.template_vmid` and Packer reads
 Note the purge removes only the `98xx` server templates. Base images in `99xx`
 survive by design, which also means re-running option 1 never refreshes them —
 `deployAll` builds a base only when its VMID is absent. **`--dev -> d22`** (all)
-or **`d23`** (one) force a rebuild at the versions pinned in
-`packer/variables.pkr.hcl`; **`d25`**/**`d26`** instead ask each publisher what
-is current and build that, overriding the pins for one run and printing the pin
-lines to commit. Those four are the only way a base moves forward.
+or **`d23`** (one) force a rebuild of a PINNED slot at the version in
+`packer/variables.pkr.hcl`; **`d25`**/**`d26`** ask each publisher what is
+current and build that into a slot below the pins, overriding the pinned
+version/URL for one run and printing the pin lines to commit. Those four are
+the only way a base moves forward. `d25` skips a distro whose latest already
+equals its pin, so running it periodically is cheap and idempotent.
 
 Discovery sources, one per distro, never a directory-listing guess at which
 release is newest (`lib/proxmox/latestImages.sh`): Ubuntu's

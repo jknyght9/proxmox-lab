@@ -43,15 +43,15 @@ function _validateBaseBuilds() {
 }
 
 # Confirm, then destroy and rebuild each requested base template.
-#   $1    label shown while building ("the latest published image", say)
-#   $2..  distros, each optionally followed by extra packer -var args as a
-#         single argument, so a caller can override the pinned version/URL.
-#         Layout is distro, args, distro, args, ... - args may be empty.
+#   $1    label shown while building ("its latest published version", say)
+#   $2..  triples: distro, target VMID, extra packer -var args as one argument.
+#         The args may be empty; the VMID may not, because a latest build
+#         deliberately targets a slot below the pins.
 function _runBaseBuilds() {
   local label="$1"; shift
-  local -a want=() extra=()
+  local -a want=() vmids=() extra=()
   while [ $# -gt 0 ]; do
-    want+=("$1"); extra+=("$2"); shift 2
+    want+=("$1"); vmids+=("$2"); extra+=("$3"); shift 3
   done
 
   ensureBootstrapComplete || return 1
@@ -61,16 +61,16 @@ function _runBaseBuilds() {
   warn "This DESTROYS and recreates these base templates:"
   local i v
   for i in "${!want[@]}"; do
-    v=$(_baseVmidFor "${want[$i]}")
+    v="${vmids[$i]}"
     info "    ${want[$i]}  (VMID $v)  current name: $(_currentTemplateName "$v")"
     [ -n "${extra[$i]}" ] && info "        -> ${extra[$i]}"
   done
   echo
   info "Running guests are NOT affected — they are full clones, not linked."
   info "Guests already deployed keep their current base; only new clones pick this up."
-  if printf '%s\n' "${want[@]}" | grep -qx ubuntu; then
-    warn "Ubuntu is the parent of the ${VMID_DOCKER_TEMPLATE:-9801}/${VMID_NOMAD_TEMPLATE:-9802} server"
-    warn "templates — rebuild those afterwards (--dev -> d2) or they keep the old base."
+  if printf '%s\n' "${vmids[@]}" | grep -qx "${VMID_BASE_UBUNTU:-9999}"; then
+    warn "VMID ${VMID_BASE_UBUNTU:-9999} is the parent of the ${VMID_DOCKER_TEMPLATE:-9801}/${VMID_NOMAD_TEMPLATE:-9802}"
+    warn "server templates — rebuild those afterwards (--dev -> d2) or they keep the old base."
   fi
   echo
 
@@ -90,11 +90,12 @@ function _runBaseBuilds() {
   local failed=()
   for i in "${!want[@]}"; do
     local d="${want[$i]}"
-    doing "Rebuilding $d base template from $label..."
+    v="${vmids[$i]}"
+    doing "Building $d base template (VMID $v) from $label..."
     # shellcheck disable=SC2086  # overrides are deliberately word-split
-    if docker compose run --rm "${DC_TTY[@]}" packer build ${extra[$i]} -only="base-${d}.*" . ; then
-      v=$(_baseVmidFor "$d")
-      success "$d rebuilt -> VMID $v, now: $(_currentTemplateName "$v")"
+    if docker compose run --rm "${DC_TTY[@]}" packer build \
+         -var "base_${d}_vmid=$v" ${extra[$i]} -only="base-${d}.*" . ; then
+      success "$d built -> VMID $v, now: $(_currentTemplateName "$v")"
     else
       error "$d base build FAILED"
       failed+=("$d")
@@ -120,24 +121,83 @@ function rebuildBaseTemplates() {
   [ ${#want[@]} -eq 0 ] && want=("${BASE_BUILDS[@]}")
   _validateBaseBuilds "${want[@]}" || return 1
 
-  local -a pairs=() d
-  for d in "${want[@]}"; do pairs+=("$d" ""); done
-  _runBaseBuilds "the pinned image version" "${pairs[@]}"
+  local -a triples=() d
+  for d in "${want[@]}"; do triples+=("$d" "$(_baseVmidFor "$d")" ""); done
+  _runBaseBuilds "the pinned image version" "${triples[@]}"
+}
+
+# "<vmid> <name>" for every guest in the 99xx base band, across the cluster.
+function _baseBandInventory() {
+  local json
+  json=$(sshRun "$REMOTE_USER" "$PROXMOX_HOST" \
+           "pvesh get /cluster/resources --type vm --output-format json 2>/dev/null" 2>/dev/null)
+  [ -z "$json" ] && return 1
+  printf '%s' "$json" | python3 -c "
+import sys, json
+try:    rs = json.load(sys.stdin)
+except Exception: sys.exit(1)
+for r in rs:
+    v = r.get('vmid')
+    if isinstance(v, int) and ${VMID_BASE_BAND_FLOOR:-9900} <= v <= ${VMID_BASE_BAND_TOP:-9999}:
+        print(v, r.get('name') or '')
+" 2>/dev/null
+}
+
+# _allocateLatestVmid <distro> <inventory>
+# Where a LATEST build of <distro> goes. Never a pinned VMID: those hold the
+# baseline the 98xx server templates clone from, so trying a new release must
+# not destroy them.
+#
+# Reuse before allocate. If this distro already has a non-pinned template in
+# the band, its slot is reused, so building the newest release repeatedly
+# replaces the previous attempt instead of walking down the band one VMID per
+# build. Otherwise take the highest free slot, counting down from the top.
+function _allocateLatestVmid() {
+  local distro="$1" inv="$2"
+  local pins=" ${VMID_BASE_UBUNTU:-9999} ${VMID_BASE_FEDORA:-9998} ${VMID_BASE_DEBIAN:-9997} "
+  local v n
+
+  while read -r v n; do
+    [ -z "$v" ] && continue
+    case "$pins" in *" $v "*) continue ;; esac
+    case "$n" in "$distro"-*-base) printf '%s' "$v"; return 0 ;; esac
+  done <<<"$inv"
+
+  local used; used=$(printf '%s\n' "$inv" | awk 'NF {print $1}')
+  for ((v = ${VMID_BASE_BAND_TOP:-9999}; v >= ${VMID_BASE_BAND_FLOOR:-9900}; v--)); do
+    case "$pins" in *" $v "*) continue ;; esac
+    printf '%s\n' "$used" | grep -qx "$v" && continue
+    printf '%s' "$v"
+    return 0
+  done
+
+  error "No free VMID left in the ${VMID_BASE_BAND_FLOOR:-9900}-${VMID_BASE_BAND_TOP:-9999} base band"
+  return 1
 }
 
 # buildLatestBaseTemplates [distro ...]   (default: all three)
-# Asks each publisher what is current and builds THAT, overriding the pins for
-# this run only. The pins in packer/variables.pkr.hcl are left alone: moving
-# the project's baseline stays a deliberate commit, so the pin lines to copy
-# are printed at the end.
+# Asks each publisher what is current and builds THAT, into a slot below the
+# pinned bases, overriding the pinned version/URL for this run only. The pins
+# in packer/variables.pkr.hcl are left alone: promoting a new release to the
+# project's baseline stays a deliberate commit, so the pin lines to copy are
+# printed at the end.
 function buildLatestBaseTemplates() {
   local -a want=("$@")
   [ ${#want[@]} -eq 0 ] && want=("${BASE_BUILDS[@]}")
   _validateBaseBuilds "${want[@]}" || return 1
 
+  ensureBootstrapComplete || return 1
+  ensureClusterContext    || { error "Cannot build — cluster-info.json missing"; return 1; }
+
+  local inv
+  inv=$(_baseBandInventory) || {
+    error "Could not read the cluster's VMID inventory — cannot pick a free slot"
+    return 1
+  }
+
   doing "Asking each publisher for its current release..."
-  local -a pairs=() summary=()
-  local d line version url pinned unresolved=0
+  local -a triples=() summary=()
+  local d line version url pinned vmid unresolved=0 skipped=0
   for d in "${want[@]}"; do
     if ! line=$(discoverLatestImage "$d"); then
       error "$d — could not determine the latest version; skipping"
@@ -146,29 +206,48 @@ function buildLatestBaseTemplates() {
     fi
     read -r version url <<<"$line"
     pinned=$(_pinnedVersionFor "$d")
+
     if [ "$version" = "$pinned" ]; then
-      info "    $d  $version  (already the pinned version)"
-    else
-      info "    $d  $pinned -> $version"
+      info "    $d  $version  — already the pinned version, nothing to build"
+      skipped=1
+      continue
     fi
+
+    # The pinned baseline should exist before a trial build sits beside it.
+    if [ "$(_currentTemplateName "$(_baseVmidFor "$d")")" = "(absent)" ]; then
+      warn "    $d  pinned base (VMID $(_baseVmidFor "$d")) is absent — build it first with d22/d23"
+    fi
+
+    vmid=$(_allocateLatestVmid "$d" "$inv") || return 1
+    info "    $d  pinned $pinned (VMID $(_baseVmidFor "$d"))  ->  $version (VMID $vmid)"
+
+    # Claim the slot in the local inventory so two distros in one run cannot
+    # both be handed the same free VMID.
+    inv=$(printf '%s\n%s %s-%s-base\n' "$inv" "$vmid" "$d" "$version")
+
     summary+=("$d $version $url")
-    pairs+=("$d" "-var ${d}_version=$version -var ${d}_image_url=$url")
+    triples+=("$d" "$vmid" "-var ${d}_version=$version -var ${d}_image_url=$url")
   done
 
-  if [ ${#pairs[@]} -eq 0 ]; then
+  if [ ${#triples[@]} -eq 0 ]; then
+    if [ "$skipped" = 1 ] && [ "$unresolved" = 0 ]; then
+      success "Every requested base is already at its latest version"
+      return 0
+    fi
     error "No versions could be resolved — nothing to build"
     return 1
   fi
   [ "$unresolved" = 1 ] && warn "Building only the distros that resolved."
 
-  _runBaseBuilds "its latest published version" "${pairs[@]}" || return 1
+  _runBaseBuilds "its latest published version" "${triples[@]}" || return 1
 
   echo
-  info "Built from overrides. To make these the project's baseline, update"
-  info "packer/variables.pkr.hcl and commit:"
-  local s
-  for s in "${summary[@]}"; do
-    read -r d version url <<<"$s"
+  info "These are TRIAL builds beside the pinned bases, which were not touched."
+  info "To promote one to the project's baseline, update packer/variables.pkr.hcl"
+  info "and commit, then rebuild the pinned slot with d22/d23:"
+  local sline
+  for sline in "${summary[@]}"; do
+    read -r d version url <<<"$sline"
     echo "    ${d}_version    = \"$version\""
     echo "    ${d}_image_url  = \"$url\""
   done

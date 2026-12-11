@@ -35,9 +35,17 @@ VMID_KASM=930
 #   98xx  server templates  (cloned from a base, service software baked in)
 #   97xx  workstation templates
 # 90xx is NOT ours — the operator's own images live there.
+#
+# Within 99xx, the three PINNED bases sit at the top and never move: the 98xx
+# server templates clone from VMID_BASE_UBUNTU, so that slot has to be stable.
+# Builds of the newest upstream release are allocated by counting DOWN from
+# VMID_BASE_BAND_TOP into the free slots below the pins, so trying a new
+# release never destroys the baseline a deploy depends on.
 VMID_BASE_UBUNTU=9999
 VMID_BASE_FEDORA=9998
 VMID_BASE_DEBIAN=9997
+VMID_BASE_BAND_TOP=9999
+VMID_BASE_BAND_FLOOR=9900
 VMID_DOCKER_TEMPLATE=9801
 VMID_NOMAD_TEMPLATE=9802
 VMID_WS_WIN10=9701

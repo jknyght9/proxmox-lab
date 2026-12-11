@@ -1468,6 +1468,7 @@ function showMenu() {
   echo "  d22) Rebuild ALL base templates (99xx) at the PINNED versions"
   echo "  d23) Rebuild one base template          - d23 ubuntu | debian | fedora"
   echo "  d25) Build base templates at the LATEST published versions (asks upstream)"
+  echo "       - builds below the pins (9996 down); the pinned bases are untouched"
   echo "  d26) Build one base template at its LATEST version"
   echo "  d24) Bootstrap only                     - keys, API token, tfvars/pkrvars; no deploy"
   fi
