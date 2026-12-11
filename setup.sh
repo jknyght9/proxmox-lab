@@ -1466,6 +1466,7 @@ function showMenu() {
     echo "  d21) Deploy build-runner VM (Forgejo Actions, label build-large, host Docker)"
   echo "  d22) Rebuild ALL base templates (99xx) from the latest published images"
   echo "  d23) Rebuild one base template          - d23 ubuntu | debian | fedora"
+  echo "  d24) Bootstrap only                     - keys, API token, tfvars/pkrvars; no deploy"
   fi
   echo
 }
@@ -1533,6 +1534,12 @@ while true; do
                read -rp "$(question "  Which base? [ubuntu|debian|fedora]: ")" _which
                rebuildBaseTemplates "$_which"
              else error "Invalid option"; fi;;
+    # Bootstrap without deploying. The purge removes .bootstrap-complete and the
+    # nodes' authorized_keys, which blocks every other dev option — and until now
+    # the only way back was a full option-1 deploy. runBootstrap re-pushes the SSH
+    # keys, recreates the API token, regenerates service-passwords.json, tfvars and
+    # pkrvars, and writes the marker. It touches no guests.
+    d24|D24) if [ "$DEV_MODE" = true ]; then runBootstrap; else error "Invalid option"; fi;;
 
     # Config change apply
     \*) if [ "$CONFIG_CHANGES_DETECTED" = "true" ]; then applyConfigChanges; else error "No changes detected"; fi;;
