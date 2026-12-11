@@ -2,7 +2,8 @@
 # Base Fedora Template Builder
 # =============================================================================
 #
-# Creates VM template 9998 (Fedora Cloud 42) on Proxmox via SSH.
+# Creates VM template 9998 (Fedora Cloud, version from var.fedora_version)
+# on Proxmox via SSH.
 # Same pattern as build_base_ubuntu.pkr.hcl — see that file for details.
 #
 # Usage:

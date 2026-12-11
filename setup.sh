@@ -32,6 +32,7 @@ source "$SCRIPT_DIR/lib/proxmox/purgeClusterResources.sh"
 source "$SCRIPT_DIR/lib/proxmox/selectSharedStorage.sh"
 source "$SCRIPT_DIR/lib/proxmox/ssh.sh"
 source "$SCRIPT_DIR/lib/proxmox/templateHelpers.sh"
+source "$SCRIPT_DIR/lib/proxmox/rebuildBaseTemplates.sh"
 
 source "$SCRIPT_DIR/lib/packerHelpers.sh"
 source "$SCRIPT_DIR/lib/deploy/purgeDeployment.sh"
@@ -1463,6 +1464,8 @@ function showMenu() {
     echo "  d19) Deploy Forgejo Actions runner (CI executor)"
     echo "  d20) Deploy Pulse monitoring (Layer 1 mints RO PVE token → Vault, then Layer 2 job)"
     echo "  d21) Deploy build-runner VM (Forgejo Actions, label build-large, host Docker)"
+  echo "  d22) Rebuild ALL base templates (99xx) from the latest published images"
+  echo "  d23) Rebuild one base template          - d23 ubuntu | debian | fedora"
   fi
   echo
 }
@@ -1525,6 +1528,11 @@ while true; do
     d19|D19) if [ "$DEV_MODE" = true ]; then enableService "forgejo_runner";                                     else error "Invalid option"; fi;;
     d20|D20) if [ "$DEV_MODE" = true ]; then deployPulse;                                                      else error "Invalid option"; fi;;
     d21|D21) if [ "$DEV_MODE" = true ]; then deployBuilder;                                                    else error "Invalid option"; fi;;
+    d22|D22) if [ "$DEV_MODE" = true ]; then rebuildBaseTemplates;                                  else error "Invalid option"; fi;;
+    d23|D23) if [ "$DEV_MODE" = true ]; then
+               read -rp "$(question "  Which base? [ubuntu|debian|fedora]: ")" _which
+               rebuildBaseTemplates "$_which"
+             else error "Invalid option"; fi;;
 
     # Config change apply
     \*) if [ "$CONFIG_CHANGES_DETECTED" = "true" ]; then applyConfigChanges; else error "No changes detected"; fi;;

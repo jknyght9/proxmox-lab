@@ -105,6 +105,8 @@ one rule, free to drift.
  d9) Deploy Traefik only          - Targeted Layer 2
 d10) Deploy Authentik only        - Targeted Layer 2 (two-phase)
 d11) Rebuild DNS records          - Targeted Layer 2
+d22) Rebuild ALL base templates   - 99xx, forced, from the latest published images
+d23) Rebuild one base template    - prompts for ubuntu | debian | fedora
 ```
 
 **Note:** To change network/HA/DNS settings, edit `bootstrap.yml` and re-run option 1
@@ -379,7 +381,16 @@ modules take theirs as `var.template_vmid` and Packer reads
 
 Note the purge removes only the `98xx` server templates. Base images in `99xx`
 survive by design, which also means re-running option 1 never refreshes them —
-`deployAll` builds a base only when its VMID is absent.
+`deployAll` builds a base only when its VMID is absent. **`--dev -> d22`** (all)
+or **`d23`** (one) force a rebuild against the latest published image; that is
+the only way a base moves forward.
+
+Rebuilding a base is safe with guests running — they are full clones, not
+linked. But it does not update them: a refreshed base only affects guests
+created afterwards, and the Nomad VMs deliberately do not self-patch (see the
+needrestart block in `vm-nomad/cloudinit`), so refresh-then-redeploy is their
+patching path. After an Ubuntu rebuild, also rebuild the 98xx server templates
+(`d2`) or they keep cloning the old base.
 
 ## Cloud-init Templates
 
