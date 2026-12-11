@@ -47,7 +47,7 @@ resource "proxmox_virtual_environment_vm" "kasm" {
   tags      = ["terraform", "infra", "vm", "kasm"]
 
   clone {
-    vm_id     = 9001 # docker-template
+    vm_id     = var.template_vmid
     node_name = var.template_node
   }
 

@@ -87,7 +87,7 @@ resource "proxmox_virtual_environment_vm" "builder" {
   tags      = ["terraform", "infra", "vm", "builder"]
 
   clone {
-    vm_id     = 9001 # docker-template
+    vm_id     = var.template_vmid
     node_name = var.template_node
   }
 

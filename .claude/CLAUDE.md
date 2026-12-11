@@ -127,8 +127,8 @@ docker compose run terraform <command>
 docker compose run packer init .
 docker compose run packer validate .
 docker compose run packer build -only='base-ubuntu.*' .   # Base Ubuntu cloud image (VMID 9999)
-docker compose run packer build -only='ubuntu-docker.*' .  # Docker template (VMID 9001)
-docker compose run packer build -only='ubuntu-nomad.*' .   # Nomad template (VMID 9002)
+docker compose run packer build -only='ubuntu-docker.*' .  # Docker template (VMID 9801)
+docker compose run packer build -only='ubuntu-nomad.*' .   # Nomad template (VMID 9802)
 ```
 
 ### Terraform (from project root)
@@ -171,8 +171,8 @@ Modules called from `main.tf`:
 
 ### Packer Templates (packer/)
 - **build_base_ubuntu.pkr.hcl** - Base Ubuntu 24.04 cloud image template (VMID 9999) — downloads cloud image, imports via qm, converts to template
-- **build_docker.pkr.hcl** - Docker template: clones 9999 + Docker + GlusterFS + acme.sh (VMID 9001)
-- **build_nomad.pkr.hcl** - Nomad template: clones 9999 + Nomad + Consul (VMID 9002)
+- **build_docker.pkr.hcl** - Docker template: clones the Ubuntu base + Docker + GlusterFS + acme.sh (VMID 9801)
+- **build_nomad.pkr.hcl** - Nomad template: clones the Ubuntu base + Nomad + Consul (VMID 9802)
 - **sources_linux_docker.pkr.hcl** - Docker VM source configuration
 - **sources_linux_nomad.pkr.hcl** - Nomad VM source configuration
 - **dev/** - Development templates (Windows, Kasm)
@@ -336,11 +336,23 @@ The `bootstrap_dns` variable specifies which DNS server containers use during in
 | 910-912 | Main DNS cluster (dns-01, dns-02, dns-03) |
 | 930 | Kasm Workspaces |
 | 935 | Build runner (Forgejo Actions, `deploy_builder`) |
-| 9001 | Docker template (Packer, clones 9999) |
-| 9002 | Nomad template (Packer, clones 9999) |
+| 9701 | Workstation templates (97xx band — win10gold) |
+| 9801 | Docker server template (Packer, clones the Ubuntu base) |
+| 9802 | Nomad server template (Packer, clones the Ubuntu base) |
 | 9997 | Debian 12 base template (Packer, manual build only — not used by deployAll) |
 | 9998 | Fedora Cloud 42 base template (Packer, manual build only — not used by deployAll) |
 | 9999 | Ubuntu 24.04 base template (Packer) |
+
+**VMID bands.** `9xxx` is templates. Within it: `99xx` base cloud images (the
+parents of everything else), `98xx` server templates, `97xx` workstation
+templates. `90xx` is NOT this project's — operator-owned images live there and
+must be left alone. The bands are declared in `lib/constants.sh`; the Terraform
+modules take theirs as `var.template_vmid` and Packer reads
+`var.base_ubuntu_vmid`, so a band can move without editing clone blocks.
+
+Note the purge removes only the `98xx` server templates. Base images in `99xx`
+survive by design, which also means re-running option 1 never refreshes them —
+`deployAll` builds a base only when its VMID is absent.
 
 ## Cloud-init Templates
 

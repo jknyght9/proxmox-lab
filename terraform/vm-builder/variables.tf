@@ -12,7 +12,7 @@ variable "proxmox_bridge" {
 
 variable "template_node" {
   type        = string
-  description = "Proxmox node where the docker-template (9001) lives"
+  description = "Proxmox node where the docker-template (9801) lives"
   default     = "pve01"
 }
 
@@ -100,4 +100,13 @@ variable "docker_prune_until" {
   type        = string
   description = "Nightly prune removes unused images/build cache older than this (docker filter 'until')"
   default     = "72h"
+}
+
+# Template this module clones from. 98xx is the server-template band — see the
+# VMID scheme in lib/constants.sh. Previously hardcoded in the clone block,
+# which meant the band could not be changed without editing three modules.
+variable "template_vmid" {
+  type        = number
+  description = "VMID of the docker-template to clone"
+  default     = 9801
 }

@@ -871,7 +871,7 @@ EOF
   fi
 
   if [ "$TEMPLATES_EXIST" = "true" ]; then
-    info "Skipping Packer build — templates already exist (9001, 9002)"
+    info "Skipping Packer build — templates already exist (9801, 9802)"
   else
     doing "Phase 1: Building Packer templates..."
     pressAnyKey

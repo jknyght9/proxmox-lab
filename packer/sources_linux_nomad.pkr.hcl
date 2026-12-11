@@ -9,7 +9,7 @@ source "proxmox-clone" "ubuntu-nomad" {
   vm_id                    = var.nomad_vmid
   vm_name                  = var.nomad_name
 
-  clone_vm_id              = 9999
+  clone_vm_id              = var.base_ubuntu_vmid
   ssh_username             = var.ssh_username
   ssh_password             = var.ssh_password
   ssh_private_key_file     = var.ssh_private_key_file

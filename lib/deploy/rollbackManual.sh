@@ -140,7 +140,7 @@ WARNING: GlusterFS data lives on VM disks. Destroying VMs wipes ALL
 service data (Vault, Authentik DB, Samba AD, etc.).
 
 Layer 2 state will also be cleaned (services ran on this infrastructure).
-Packer templates (9001, 9002) are preserved unless you choose to remove them.
+Server templates (9801, 9802) are preserved unless you choose to remove them.
 #############################################################################
 
 EOF
@@ -179,7 +179,7 @@ EOF
 
   # Optionally remove Packer templates
   echo
-  read -rp "$(question "Also remove Packer templates (9001, 9002)? They take time to rebuild. [y/N]: ")" REMOVE_TEMPLATES
+  read -rp "$(question "Also remove server templates (9801, 9802)? They take time to rebuild. [y/N]: ")" REMOVE_TEMPLATES
   if [[ "$REMOVE_TEMPLATES" =~ ^[Yy]$ ]]; then
     if [ -z "${PROXMOX_HOST:-}" ]; then
       if [ -f "$CLUSTER_INFO_FILE" ]; then
@@ -192,8 +192,8 @@ EOF
 
     if [ -n "${PROXMOX_HOST:-}" ]; then
       doing "Removing Packer templates..."
-      removeTemplateIfExists 9001 "docker-template"
-      removeTemplateIfExists 9002 "nomad-template"
+      removeTemplateIfExists 9801 "docker-template"
+      removeTemplateIfExists 9802 "nomad-template"
       success "Packer templates removed"
     else
       warn "Cannot determine Proxmox host — remove templates manually"

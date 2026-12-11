@@ -9,7 +9,7 @@ variable "proxmox_endpoint" {
 
 variable "template_node" {
   type        = string
-  description = "Proxmox node where the nomad-template (9002) lives"
+  description = "Proxmox node where the nomad-template (9802) lives"
   default     = "pve01"
 }
 
@@ -120,4 +120,13 @@ variable "traefik_ha_vrrp_password" {
   sensitive   = true
   description = "VRRP authentication password for Traefik HA"
   default     = "traefik"
+}
+
+# Template this module clones from. 98xx is the server-template band — see the
+# VMID scheme in lib/constants.sh. Previously hardcoded in the clone block,
+# which meant the band could not be changed without editing three modules.
+variable "template_vmid" {
+  type        = number
+  description = "VMID of the nomad-template to clone"
+  default     = 9802
 }

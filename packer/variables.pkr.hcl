@@ -5,7 +5,7 @@ variable "docker_name" {
 }
 variable "docker_vmid" {
   type = number
-  default = 9001
+  default = 9801
 }
 variable "nomad_name" {
   type    = string
@@ -13,7 +13,7 @@ variable "nomad_name" {
 }
 variable "nomad_vmid" {
   type    = number
-  default = 9002
+  default = 9802
 }
 variable "template_storage" {
   type        = string

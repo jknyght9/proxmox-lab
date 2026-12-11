@@ -29,9 +29,21 @@ VMID_LABNET_DNS_END=922
 VMID_KASM=930
 
 # VM ID ranges - Packer templates
-VMID_DOCKER_TEMPLATE=9001
-VMID_NOMAD_TEMPLATE=9002
-VMID_BASE_TEMPLATE=9999
+#
+# 9xxx is templates. Within it:
+#   99xx  base cloud images (parents of everything else)
+#   98xx  server templates  (cloned from a base, service software baked in)
+#   97xx  workstation templates
+# 90xx is NOT ours — the operator's own images live there.
+VMID_BASE_UBUNTU=9999
+VMID_BASE_FEDORA=9998
+VMID_BASE_DEBIAN=9997
+VMID_DOCKER_TEMPLATE=9801
+VMID_NOMAD_TEMPLATE=9802
+VMID_WS_WIN10=9701
+
+# Back-compat alias: older code says VMID_BASE_TEMPLATE for the Ubuntu base.
+VMID_BASE_TEMPLATE=$VMID_BASE_UBUNTU
 
 # LXC template for Pi-hole containers (Debian only)
 # Format: "search_pattern|exact_filename"
