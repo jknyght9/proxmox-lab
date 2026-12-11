@@ -262,6 +262,10 @@ CLOUD_INIT
       qm set "$VMID" --cicustom "vendor=$SNIPPET_STORE:snippets/cloud-init-agent.yaml"
 
       echo "[+] Cleaning up image..."
+      # Checksum while the image still exists: the stamping block below
+      # records it, and sha256sum on an already-removed file exits 1, which
+      # set -e turns into a failed build after all the real work succeeded.
+      IMG_SHA=$(sha256sum "$IMAGE" 2>/dev/null | cut -d" " -f1 || true)
       rm -f "$IMAGE"
 
       # Stamp provenance into the name and the notes BEFORE converting, so the
@@ -273,7 +277,6 @@ CLOUD_INIT
                 | awk 'tolower($1)=="last-modified:"{sub(/^[^:]*: */,""); print}' | tr -d '\r')
       REL_STAMP=$(date -u -d "$REL_HDR" +%Y%m%d 2>/dev/null || echo "unknown")
       REL_ISO=$(date -u -d "$REL_HDR" +%Y-%m-%d 2>/dev/null || echo "unknown")
-      IMG_SHA=$(sha256sum "$IMAGE" 2>/dev/null | cut -d" " -f1)
 
       qm set "$VMID" --name "ubuntu-$DISTRO_VERSION-base"
       qm set "$VMID" --description "$(printf '%s\n' \
@@ -286,7 +289,7 @@ CLOUD_INIT
         "| Image released | $REL_ISO |" \
         "| Built | $(date -u +%Y-%m-%dT%H:%M:%SZ) |" \
         "| Source | $IMAGE_URL |" \
-        "| SHA256 | $IMG_SHA |" \
+        "| SHA256 | $${IMG_SHA:-unknown} |" \
         "" \
         "Built by packer/build_base_ubuntu.pkr.hcl. Parent of the 98xx server templates." \
         )"

@@ -113,6 +113,10 @@ build {
       echo "[+] Attaching cloud-init vendor data..."
       qm set "$VMID" --cicustom "vendor=$SNIPPET_STORE:snippets/cloud-init-agent.yaml"
 
+      # Checksum while the image still exists: the stamping block below
+      # records it, and sha256sum on an already-removed file exits 1, which
+      # set -e turns into a failed build after all the real work succeeded.
+      IMG_SHA=$(sha256sum "$IMAGE" 2>/dev/null | cut -d" " -f1 || true)
       rm -f "$IMAGE"
 
       echo "[+] Converting to template..."
@@ -124,7 +128,6 @@ build {
                 | awk 'tolower($1)=="last-modified:"{sub(/^[^:]*: */,""); print}' | tr -d '\r')
       REL_STAMP=$(date -u -d "$REL_HDR" +%Y%m%d 2>/dev/null || echo "unknown")
       REL_ISO=$(date -u -d "$REL_HDR" +%Y-%m-%d 2>/dev/null || echo "unknown")
-      IMG_SHA=$(sha256sum "$IMG" 2>/dev/null | cut -d" " -f1)
 
       qm set "$VMID" --name "debian-$DISTRO_VERSION-base"
       qm set "$VMID" --description "$(printf '%s\n' \
@@ -137,7 +140,7 @@ build {
         "| Image released | $REL_ISO |" \
         "| Built | $(date -u +%Y-%m-%dT%H:%M:%SZ) |" \
         "| Source | $IMAGE_URL |" \
-        "| SHA256 | $IMG_SHA |" \
+        "| SHA256 | $${IMG_SHA:-unknown} |" \
         "" \
         "Built by packer/build_base_debian.pkr.hcl. Manual build only - not used by deployAll." \
         )"
