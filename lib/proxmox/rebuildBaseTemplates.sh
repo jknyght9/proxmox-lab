@@ -127,20 +127,33 @@ function rebuildBaseTemplates() {
 }
 
 # "<vmid> <name>" for every guest in the 99xx base band, across the cluster.
+#
+# Read from the pmxcfs config tree, NOT from `pvesh get /cluster/resources`.
+# That endpoint is a pvestatd-maintained cache and it lags: during this band's
+# own rebuilds it reported a template that had been destroyed minutes earlier
+# and omitted the one built in its place. The allocator decides whether a slot
+# is free from this, so a stale "free" would destroy a live template.
+# /etc/pve is replicated by pmxcfs and reflects a create or destroy at once.
+#
+# LXCs are included because a container occupying a band VMID would collide
+# just as surely as a VM.
 function _baseBandInventory() {
-  local json
-  json=$(sshRun "$REMOTE_USER" "$PROXMOX_HOST" \
-           "pvesh get /cluster/resources --type vm --output-format json 2>/dev/null" 2>/dev/null)
-  [ -z "$json" ] && return 1
-  printf '%s' "$json" | python3 -c "
-import sys, json
-try:    rs = json.load(sys.stdin)
-except Exception: sys.exit(1)
-for r in rs:
-    v = r.get('vmid')
-    if isinstance(v, int) and ${VMID_BASE_BAND_FLOOR:-9900} <= v <= ${VMID_BASE_BAND_TOP:-9999}:
-        print(v, r.get('name') or '')
-" 2>/dev/null
+  local out
+  out=$(sshRun "$REMOTE_USER" "$PROXMOX_HOST" '
+    for f in /etc/pve/nodes/*/qemu-server/*.conf /etc/pve/nodes/*/lxc/*.conf; do
+      [ -e "$f" ] || continue
+      v=${f##*/}; v=${v%.conf}
+      case "$v" in *[!0-9]*) continue ;; esac
+      [ "$v" -ge '"${VMID_BASE_BAND_FLOOR:-9900}"' ] || continue
+      [ "$v" -le '"${VMID_BASE_BAND_TOP:-9999}"' ]   || continue
+      n=$(sed -n "s/^name: *//p;s/^hostname: *//p" "$f" | head -1)
+      printf "%s %s\n" "$v" "$n"
+    done' 2>/dev/null | tr -d '\r')
+
+  # An empty band is legitimate (nothing built yet), so emptiness cannot be the
+  # failure signal. Confirm the tree was actually readable instead.
+  sshRun "$REMOTE_USER" "$PROXMOX_HOST" "test -d /etc/pve/nodes" >/dev/null 2>&1 || return 1
+  printf '%s' "$out"
 }
 
 # Position of <distro> within a generation, counting down from the top.
