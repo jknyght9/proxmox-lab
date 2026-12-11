@@ -42,6 +42,7 @@ source "$SCRIPT_DIR/lib/deploy/rollbackManual.sh"
 source "$SCRIPT_DIR/lib/deploy/nomadJob/initVault.sh"
 source "$SCRIPT_DIR/lib/deploy/nomadJob/unsealVault.sh"
 source "$SCRIPT_DIR/lib/deploy/nomadJob/healJobs.sh"
+source "$SCRIPT_DIR/lib/deploy/nomadJob/reapCSIMounts.sh"
 
 # -----------------------------------------------------------------------------
 # Argument parsing
@@ -1518,6 +1519,7 @@ function showMenu() {
   echo "       - builds below the pins (9996 down); the pinned bases are untouched"
   echo "  d26) Build one base template at its LATEST version"
   echo "  d27) Retire trial base templates        - d27 ubuntu | debian | fedora"
+  echo "  d28) Reap orphaned CSI mounts           - frees volumes stuck on purged allocs"
   echo "  d24) Bootstrap only                     - keys, API token, tfvars/pkrvars; no deploy"
   fi
   echo
@@ -1607,6 +1609,11 @@ while true; do
     # Destroy a trial base template through the project. Without this the only
     # way to free a trial slot was a hand-run qm destroy, which leaves no
     # dependant check and no record. Refuses the pinned VMIDs outright.
+    d28|D28) if [ "$DEV_MODE" = true ]; then
+               ensureClusterContext >/dev/null 2>&1 || true
+               reapOrphanedCSIMounts "$(getNomad01IP)"
+             else error "Invalid option"; fi;;
+
     d27|D27) if [ "$DEV_MODE" = true ]; then
                read -rp "$(question "  Which base? [ubuntu|debian|fedora|all]: ")" _which
                case "$_which" in

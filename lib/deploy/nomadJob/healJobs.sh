@@ -69,6 +69,13 @@ function healStuckJobs() {
     targets+=("-target=nomad_job.${j//-/_}")
   done
 
+  # The purge above orphans any alloc that was still running: Nomad stops
+  # reconciling it, so its container keeps the CSI NFS mounts busy and the
+  # replacement alloc can never publish the same volumes. Reap before
+  # re-registering, or the new alloc sits in "pending" until the deployment
+  # fails on its progress deadline.
+  reapOrphanedCSIMounts "$host" || warn "  CSI reap incomplete — see above"
+
   doing "  Re-applying ${#stuck[@]} job(s) via Terraform..."
   # Keep the output. Discarding it made a real Terraform error unreadable: the
   # deploy printed "Re-apply failed for: authentik docs" and nothing else, so
