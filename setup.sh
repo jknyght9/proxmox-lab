@@ -511,7 +511,7 @@ function reconcileProfileFolders() {
   fi
 
   doing "Forcing profile-reconciler run on nomad01 ($nomad_ip)..."
-  ssh -o StrictHostKeyChecking=no -i "$CRYPTO_DIR/labadmin" labadmin@"$nomad_ip" \
+  ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i "$CRYPTO_DIR/labadmin" labadmin@"$nomad_ip" \
     'nomad job periodic force profile-reconciler' || {
       error "profile-reconciler job not deployed — is at least one nas_servers entry opted-in (provides_profiles=true)?"
       info  "  Configure in bootstrap.yml then re-run option 1 or d5"

@@ -1368,9 +1368,34 @@ EOF
     warn "Removing stale vault.auto.tfvars from previous deployment"
     rm -f "$SCRIPT_DIR/terraform/vault.auto.tfvars"
   fi
+  # vault-credentials.json holds the ONLY copy of the unseal key and root
+  # token. Deleting it unconditionally turned a plain re-run of option 1 into
+  # total Vault data loss: initAndUnsealVault then found an initialized Vault
+  # with no key, took its "previous deployment failed" branch, wiped the Raft
+  # store on all three peers and re-initialised. Every secret went with it.
+  #
+  # So only discard it when it cannot be the key to a live Vault, and move it
+  # aside rather than deleting, so even a wrong call here stays recoverable.
   if [ -f "$VAULT_CREDENTIALS_FILE" ]; then
-    warn "Removing stale vault-credentials.json from previous deployment"
-    rm -f "$VAULT_CREDENTIALS_FILE"
+    local _vault_addr _vault_init
+    _vault_addr=$(jq -r '.vault_address // ""' "$VAULT_CREDENTIALS_FILE" 2>/dev/null)
+    _vault_init=""
+    if [ -n "$_vault_addr" ]; then
+      _vault_init=$(curl -sk --connect-timeout 3 --max-time 6 \
+                      "${_vault_addr}/v1/sys/seal-status" 2>/dev/null \
+                    | jq -r '.initialized' 2>/dev/null)
+    fi
+
+    if [ "$_vault_init" = "true" ]; then
+      info "Keeping vault-credentials.json — Vault at $_vault_addr is initialized"
+      info "  and this file holds its only unseal key. Discarding it would force"
+      info "  a wipe-and-reinit and lose every secret."
+    else
+      local _bak="${VAULT_CREDENTIALS_FILE}.bak-$(date -u +%Y%m%dT%H%M%SZ)"
+      warn "Vault at ${_vault_addr:-unknown} is not initialized (${_vault_init:-unreachable})"
+      warn "  Moving vault-credentials.json aside: $(basename "$_bak")"
+      mv -f "$VAULT_CREDENTIALS_FILE" "$_bak" 2>/dev/null || rm -f "$VAULT_CREDENTIALS_FILE"
+    fi
   fi
 
   readBootstrapConfig || return 1

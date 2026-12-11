@@ -482,7 +482,7 @@ EOF
 
       # Stop and purge the Vault job
       doing "Stopping Vault..."
-      ssh -o StrictHostKeyChecking=no -i "${ADMIN_KEY_PATH:-${SCRIPT_DIR}/crypto/labadmin}" \
+      ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i "${ADMIN_KEY_PATH:-${SCRIPT_DIR}/crypto/labadmin}" \
         labadmin@${VAULT_IP} "nomad job stop -purge vault 2>/dev/null || true" || true
       sleep 3
 
@@ -506,7 +506,7 @@ EOF
 
       doing "Wiping stale Vault state on: $(echo $_vault_nodes | tr '\n' ' ')"
       for _n in $_vault_nodes; do
-        if ssh -o StrictHostKeyChecking=no -o ConnectTimeout=8 \
+        if ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
              -i "${ADMIN_KEY_PATH:-${SCRIPT_DIR}/crypto/labadmin}" "labadmin@${_n}" \
              "sudo rm -rf /var/lib/vault-data/* /var/lib/vault-data/.[!.]* /var/lib/vault-tls/* 2>/dev/null; \
               test -z \"\$(sudo ls -A /var/lib/vault-data 2>/dev/null)\""; then
