@@ -128,6 +128,47 @@ function isVaultSealed() {
 #
 # So verify at the END, not only at the flip, and fail loudly rather than
 # reporting success over a sealed cluster.
+# waitForVaultActive <proto> <ip> [tries]
+# Wait until Vault has an ACTIVE node, not merely an unsealed one.
+#
+# /v1/sys/health encodes exactly this distinction in its status code:
+#   200  initialized, unsealed and ACTIVE (a leader exists)
+#   429  unsealed but STANDBY
+#   472  DR standby        473  performance standby
+#   501  not initialized   503  sealed
+#
+# Unsealing returns before Raft has finished electing a leader, so a gate that
+# only checks sealed=false lets Terraform through too early and the Vault
+# provider fails its very first call:
+#   GET /v1/auth/token/lookup-self -> 500
+#   "local node not active but active cluster node not found"
+# That is what broke the post-TLS-flip Layer 2 re-apply: Vault restarted with
+# TLS, all three peers unsealed, and the apply started during the election.
+function waitForVaultActive() {
+  local proto="${1:-https}" ip="$2" tries="${3:-60}"
+  [ -z "$ip" ] && { warn "waitForVaultActive: no IP given — skipping"; return 0; }
+
+  doing "Waiting for an active Vault node on ${proto}://${ip}:8200..."
+  local i code=""
+  for ((i = 1; i <= tries; i++)); do
+    code=$(curl -sk -o /dev/null -w '%{http_code}' --connect-timeout 2 --max-time 5 \
+             "${proto}://${ip}:8200/v1/sys/health" 2>/dev/null)
+    case "$code" in
+      200) success "Vault is active (leader elected)"; return 0 ;;
+      429) [ $((i % 5)) -eq 0 ] && info "  unsealed but standby — no leader yet (${i}/${tries})" ;;
+      503) [ $((i % 5)) -eq 0 ] && info "  still sealed (${i}/${tries})" ;;
+      501) [ $((i % 5)) -eq 0 ] && info "  not initialized yet (${i}/${tries})" ;;
+      *)   [ $((i % 5)) -eq 0 ] && info "  HTTP ${code:-no response} (${i}/${tries})" ;;
+    esac
+    sleep 2
+  done
+
+  error "Vault never reported an active node (last HTTP ${code:-none})"
+  info  "  Terraform's Vault provider fails its token lookup until a leader exists."
+  info  "  Check: nomad alloc logs -job vault | tail -40"
+  return 1
+}
+
 function verifyVaultUnsealed() {
   local proto="${1:-https}"
   doing "Verifying Vault is unsealed on every peer..."

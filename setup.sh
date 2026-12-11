@@ -1026,6 +1026,15 @@ EOF
   # HA: peers (nomad02/03) come up sealed. Unseal them so they can
   # join the Raft cluster as voters.
   unsealAllVaults http || warn "Some Vault peers still sealed — see above"
+
+  # Unsealed is not the same as ready. Terraform's Vault provider calls
+  # auth/token/lookup-self before anything else, and that 500s with "local
+  # node not active but active cluster node not found" until Raft has elected
+  # a leader. Gate on an ACTIVE node, not just an unsealed one.
+  waitForVaultActive http "$NOMAD01_IP" || {
+    error "Phase 3 failed: Vault has no active node, so Layer 2 cannot authenticate"
+    return 1
+  }
   success "Phase 3 complete: Vault initialized + Raft peers unsealed"
 
   # ============================================
@@ -1050,7 +1059,7 @@ EOF
   # written first, THEN Layer 1 can deploy the DNS LXCs, THEN Layer 2
   # can push DNS records into them.
   doing "Initializing Terraform Layer 2..."
-  tf-services init
+  tf-services init || { error "Phase 4 failed: Layer 2 terraform init"; return 1; }
 
   # Step 1: only the Vault scaffolding + service secrets. Use -target so
   # null_resource.pihole_dns_records (which SSHes to the not-yet-existent
@@ -1084,7 +1093,11 @@ EOF
 
   # Step 3: full Layer 2 — Traefik, DNS records, everything else
   doing "Layer 2 (step 2/2): Traefik, DNS records, all remaining resources..."
-  tf-services apply -auto-approve
+  tf-services apply -auto-approve || {
+    error "Phase 4 failed: Layer 2 (step 2/2)"
+    info  "  Nothing downstream of this is trustworthy — fix the error above and re-run."
+    return 1
+  }
   success "Layer 2 complete: Vault configured, Traefik deployed, DNS records pushed"
 
   # Final Layer 1 full apply: Vault TLS redeploy + any module.kasm if enabled.
@@ -1097,7 +1110,10 @@ EOF
   # vault_tls_enabled=true into vault.auto.tfvars, so later applies agree.
   tf apply -auto-approve \
     -var "nomad_address=http://${NOMAD01_IP}:4646" \
-    -var "vault_tls_enabled=true"
+    -var "vault_tls_enabled=true" || {
+    error "Enabling Vault TLS failed — Vault stays on HTTP and Layer 2 will disagree"
+    return 1
+  }
 
   # Vault seals on TLS redeploy — wait for it to come up, then unseal.
   # Both phases must succeed for downstream services (Authentik, Samba,
@@ -1182,6 +1198,15 @@ EOF
   # healthy quorum.
   unsealAllVaults https || warn "Some Vault peers still sealed — see above"
 
+  # Same gate again after the TLS flip. This is the one that bit: Vault
+  # restarted with TLS, all three peers reported unsealed, and the re-apply
+  # below started during the leader election, so every vault_policy resource
+  # failed its token lookup.
+  waitForVaultActive https "$NOMAD01_IP" || {
+    error "Vault has no active node after the TLS flip — skipping the Layer 2 re-apply"
+    return 1
+  }
+
   # Update credentials and Layer 2 tfvars with HTTPS address
   local tmp; tmp=$(mktemp)
   jq --arg addr "https://${NOMAD01_IP}:8200" '.vault_address = $addr' "$VAULT_CREDENTIALS_FILE" > "$tmp" && mv "$tmp" "$VAULT_CREDENTIALS_FILE"
@@ -1223,7 +1248,12 @@ EOF
 
   # Re-apply Layer 2 with HTTPS Vault address + DNS records + Authentik job
   doing "Re-applying Layer 2 (HTTPS + DNS records + Authentik)..."
-  tf-services apply -auto-approve
+  tf-services apply -auto-approve || {
+    error "The Layer 2 HTTPS re-apply failed"
+    info  "  This is the step that silently failed before: the deploy carried on"
+    info  "  and still printed \"Deployment complete!\" over a broken Vault config."
+    return 1
+  }
 
   # Authentik phase 2: wait for healthy, then configure apps/providers
   doing "Waiting for Authentik to start..."
@@ -1246,7 +1276,11 @@ EOF
   rm -f "$SERVICES_TFVARS.bak"
 
   doing "Configuring Authentik applications and providers..."
-  tf-services apply -auto-approve
+  tf-services apply -auto-approve || {
+    error "Authentik app/provider configuration failed"
+    info  "  SSO will not work until this applies cleanly."
+    return 1
+  }
   success "Authentik configured"
 
   # Sync akadmin password — the bootstrap password only applies on first DB init.
