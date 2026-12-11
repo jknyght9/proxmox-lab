@@ -1470,6 +1470,7 @@ function showMenu() {
   echo "  d25) Build base templates at the LATEST published versions (asks upstream)"
   echo "       - builds below the pins (9996 down); the pinned bases are untouched"
   echo "  d26) Build one base template at its LATEST version"
+  echo "  d27) Retire trial base templates        - d27 ubuntu | debian | fedora"
   echo "  d24) Bootstrap only                     - keys, API token, tfvars/pkrvars; no deploy"
   fi
   echo
@@ -1513,7 +1514,9 @@ while true; do
 
     # Developer tools
     d1|D1)   if [ "$DEV_MODE" = true ]; then docker compose build packer >/dev/null 2>&1 && docker compose run --rm -it packer init . && docker compose run --rm -it packer build -only='base-ubuntu.*' . && (docker compose run --rm -it packer build -only='base-debian.*' . || warn "Debian base build failed") && (docker compose run --rm -it packer build -only='base-fedora.*' . || warn "Fedora base build failed"); else error "Invalid option"; fi;;
-    d2|D2)   if [ "$DEV_MODE" = true ]; then docker compose build packer >/dev/null 2>&1 && docker compose run --rm -it packer init . && docker compose run --rm -it packer build -only='ubuntu-docker.*' -only='ubuntu-nomad.*' .; else error "Invalid option"; fi;;
+    # DC_TTY, not a hardcoded -it: docker refuses "the input device is not a
+    # TTY" when this option is driven from a pipe or a CI step.
+    d2|D2)   if [ "$DEV_MODE" = true ]; then docker compose build packer >/dev/null 2>&1 && docker compose run --rm "${DC_TTY[@]}" packer init . && docker compose run --rm "${DC_TTY[@]}" packer build -only='ubuntu-docker.*' -only='ubuntu-nomad.*' .; else error "Invalid option"; fi;;
     d3|D3)   if [ "$DEV_MODE" = true ]; then resetProxmoxCredentials;                                      else error "Invalid option"; fi;;
     d4|D4)   if [ "$DEV_MODE" = true ]; then ensureBootstrapComplete && tf apply -auto-approve;             else error "Invalid option"; fi;;
     d5|D5)   if [ "$DEV_MODE" = true ]; then ensureBootstrapComplete && refreshLayer2Configs && tf-services apply -auto-approve; else error "Invalid option"; fi;;
@@ -1552,6 +1555,17 @@ while true; do
     d26|D26) if [ "$DEV_MODE" = true ]; then
                read -rp "$(question "  Which base? [ubuntu|debian|fedora]: ")" _which
                buildLatestBaseTemplates "$_which"
+             else error "Invalid option"; fi;;
+
+    # Destroy a trial base template through the project. Without this the only
+    # way to free a trial slot was a hand-run qm destroy, which leaves no
+    # dependant check and no record. Refuses the pinned VMIDs outright.
+    d27|D27) if [ "$DEV_MODE" = true ]; then
+               read -rp "$(question "  Which base? [ubuntu|debian|fedora|all]: ")" _which
+               case "$_which" in
+                 all|ALL|"") retireBaseTrial ;;
+                 *)          retireBaseTrial "$_which" ;;
+               esac
              else error "Invalid option"; fi;;
 
     # Config change apply

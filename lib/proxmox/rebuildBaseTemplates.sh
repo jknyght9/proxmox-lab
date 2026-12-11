@@ -295,6 +295,137 @@ function _pinnedVersionFor() {
   ' "$SCRIPT_DIR/packer/variables.pkr.hcl" 2>/dev/null
 }
 
+# "<node> <ip>" that owns a band VMID, or empty. Needs CLUSTER_NODES /
+# CLUSTER_NODE_IPS, which ensureClusterContext has already loaded.
+function _nodeForVmid() {
+  local vmid="$1" node i
+  node=$(sshRun "$REMOTE_USER" "$PROXMOX_HOST" '
+    for f in /etc/pve/nodes/*/qemu-server/'"$vmid"'.conf; do
+      [ -e "$f" ] || continue
+      f=${f#/etc/pve/nodes/}; printf "%s" "${f%%/*}"; break
+    done' 2>/dev/null | tr -d '\r')
+  [ -z "$node" ] && return 1
+
+  for i in "${!CLUSTER_NODES[@]}"; do
+    if [ "${CLUSTER_NODES[$i]}" = "$node" ]; then
+      printf '%s %s' "$node" "${CLUSTER_NODE_IPS[$i]}"
+      return 0
+    fi
+  done
+  error "VMID $vmid lives on node '$node', which is not in cluster-info.json"
+  return 1
+}
+
+# VMIDs of guests whose disks are backed by this template's base image, i.e.
+# LINKED clones that would break if it were destroyed.
+#
+# Read from the config tree rather than `rbd children`, so the check works on
+# any storage backend, not only Ceph. A linked clone's disk line names the
+# parent as "<storage>:base-<vmid>-disk-N/vm-<id>-disk-N".
+function _baseTemplateDependants() {
+  sshRun "$REMOTE_USER" "$PROXMOX_HOST" '
+    for f in $(grep -l "base-'"$1"'-disk" /etc/pve/nodes/*/qemu-server/*.conf \
+                 /etc/pve/nodes/*/lxc/*.conf 2>/dev/null); do
+      v=${f##*/}; v=${v%.conf}
+      [ "$v" = "'"$1"'" ] || printf "%s\n" "$v"
+    done' 2>/dev/null | tr -d '\r' | sort -u
+}
+
+# retireBaseTrial [distro ...]   (default: all three)
+# Destroy a distro's TRIAL base templates — the generation 1+ slots that
+# d25/d26 allocate below the pins — so a trial can be retired through the
+# project instead of a hand-run qm destroy.
+#
+# Generation 0 is refused outright: those VMIDs hold the baseline the 98xx
+# server templates clone from, and nothing here should be able to take the
+# deploy path with it. Use d22/d23 to rebuild a pin, never this.
+function retireBaseTrial() {
+  local -a want=("$@")
+  [ ${#want[@]} -eq 0 ] && want=("${BASE_BUILDS[@]}")
+  _validateBaseBuilds "${want[@]}" || return 1
+
+  ensureBootstrapComplete || return 1
+  ensureClusterContext    || { error "Cannot retire — cluster-info.json missing"; return 1; }
+
+  local inv
+  inv=$(_baseBandInventory) || { error "Could not read the cluster's VMID inventory"; return 1; }
+
+  local pins=" ${VMID_BASE_UBUNTU:-9999} ${VMID_BASE_FEDORA:-9998} ${VMID_BASE_DEBIAN:-9997} "
+  local -a targets=() blocked=()
+  local d v n deps
+
+  for d in "${want[@]}"; do
+    while read -r v n; do
+      [ -z "$v" ] && continue
+      case "$pins" in *" $v "*) continue ;; esac     # never a pin
+      case "$n" in "$d"-*-base) ;; *) continue ;; esac
+
+      deps=$(_baseTemplateDependants "$v")
+      if [ -n "$deps" ]; then
+        blocked+=("$v|$n|$(printf '%s' "$deps" | tr '\n' ' ')")
+      else
+        targets+=("$v|$n")
+      fi
+    done <<<"$inv"
+  done
+
+  if [ ${#blocked[@]} -gt 0 ]; then
+    local b
+    for b in "${blocked[@]}"; do
+      IFS='|' read -r v n deps <<<"$b"
+      error "$v ($n) is the parent of linked clone(s): $deps — refusing"
+    done
+    info "Destroy or full-clone those guests first."
+  fi
+
+  if [ ${#targets[@]} -eq 0 ]; then
+    [ ${#blocked[@]} -gt 0 ] && return 1
+    success "No trial base templates to retire for: ${want[*]}"
+    return 0
+  fi
+
+  echo
+  warn "This DESTROYS these TRIAL base templates (the pins are not touched):"
+  local t
+  for t in "${targets[@]}"; do
+    IFS='|' read -r v n <<<"$t"
+    info "    VMID $v  $n"
+  done
+  echo
+  info "No guest is cloned from any of them — checked against every guest config."
+  echo
+
+  read -rp "$(question "Type RETIRE to confirm: ")" confirm
+  if [ "$confirm" != "RETIRE" ]; then
+    info "Retire cancelled"
+    return 0
+  fi
+
+  local failed=() node ip
+  for t in "${targets[@]}"; do
+    IFS='|' read -r v n <<<"$t"
+    read -r node ip <<<"$(_nodeForVmid "$v")" || { failed+=("$v"); continue; }
+
+    doing "Destroying $n (VMID $v) on $node..."
+    sshRun "$REMOTE_USER" "$ip" \
+      "qm stop $v 2>/dev/null || true; qm destroy $v --purge 1 --destroy-unreferenced-disks 1" \
+      >/dev/null 2>&1
+
+    if [ "$(_currentTemplateName "$v")" = "(absent)" ]; then
+      success "$n retired — VMID $v is free"
+    else
+      error "VMID $v still present after destroy"
+      failed+=("$v")
+    fi
+  done
+
+  if [ ${#failed[@]} -gt 0 ]; then
+    error "Failed to retire: ${failed[*]}"
+    return 1
+  fi
+  return 0
+}
+
 # Current name of a template, or a placeholder when it does not exist.
 function _currentTemplateName() {
   local vmid="$1" name

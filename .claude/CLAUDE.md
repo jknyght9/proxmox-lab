@@ -111,6 +111,7 @@ d24) Bootstrap only               - keys, API token, tfvars/pkrvars; no deploy
 d25) Build ALL base templates at the LATEST published versions (asks upstream;
      builds into free slots below the pins — the pinned bases are untouched)
 d26) Build one base template at its LATEST version
+d27) Retire trial base templates  - destroys a 99xx TRIAL slot; refuses the pins
 ```
 
 **Note:** To change network/HA/DNS settings, edit `bootstrap.yml` and re-run option 1
@@ -413,7 +414,14 @@ than a hardcoded table.
 
 Repeating `d25` for the same distro REUSES that distro's column (it matches
 `<distro>-*-base` there), rather than walking a VMID further down the band each
-time. It falls to the next generation only if its column is taken by something
+time.
+
+**Retiring a trial** is `d27` / `retireBaseTrial [distro ...]`. It destroys only
+generation 1+ slots, refuses the pinned VMIDs outright, and refuses any template
+that is the parent of a linked clone. That dependant check reads the config tree
+for `base-<vmid>-disk` references rather than `rbd children`, so it works on any
+storage backend, not only Ceph. Do not free a trial slot with a hand-run
+`qm destroy`: it skips both guards and leaves no record. It falls to the next generation only if its column is taken by something
 that is not one of its own templates. Promotion is a two-step you do on
 purpose: commit the new pin, then rebuild the pinned slot with `d22`/`d23`. `90xx` is NOT this project's — operator-owned images live there and
 must be left alone. The bands are declared in `lib/constants.sh`; the Terraform
