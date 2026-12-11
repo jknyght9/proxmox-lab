@@ -70,10 +70,18 @@ function healStuckJobs() {
   done
 
   doing "  Re-applying ${#stuck[@]} job(s) via Terraform..."
-  if tf-services apply -auto-approve "${targets[@]}" >/dev/null 2>&1; then
+  # Keep the output. Discarding it made a real Terraform error unreadable: the
+  # deploy printed "Re-apply failed for: authentik docs" and nothing else, so
+  # there was no way to tell a Vault timeout from a bad jobspec.
+  local _log="${TMPDIR:-/tmp}/proxmox-lab-heal-$$.log"
+  if tf-services apply -auto-approve "${targets[@]}" >"$_log" 2>&1; then
     success "Re-applied: ${stuck[*]}"
+    rm -f "$_log"
   else
     error "Re-apply failed for: ${stuck[*]}"
+    info  "  Terraform said:"
+    tail -25 "$_log" 2>/dev/null | sed 's/^/    /'
+    info  "  Full output: $_log"
     info  "  By hand:  nomad job stop -purge <job>  then  ./setup.sh --dev → d5"
     return 1
   fi

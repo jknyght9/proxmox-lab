@@ -1322,11 +1322,21 @@ EOF
   # Order matters — unseal first, because healStuckJobs re-registers jobs whose
   # templates need Vault to answer.
   echo
-  verifyVaultUnsealed https || warn "Vault not fully unsealed — jobs reading from Vault will fail"
-  healStuckJobs "$NOMAD01_IP" || warn "Some jobs could not be recovered — see above"
+  # Track these, do not just warn. The run that prompted this printed both
+  # "Vault is still sealed" and "Re-apply failed for: authentik docs" and then
+  # "Deployment complete!" anyway, which is the exact thing the comment above
+  # says these gates exist to prevent.
+  local _deploy_degraded=0
+  verifyVaultUnsealed https || { warn "Vault not fully unsealed — jobs reading from Vault will fail"; _deploy_degraded=1; }
+  healStuckJobs "$NOMAD01_IP" || { warn "Some jobs could not be recovered — see above"; _deploy_degraded=1; }
 
   echo
-  success "Deployment complete!"
+  if [ "$_deploy_degraded" -ne 0 ]; then
+    error "Deployment finished DEGRADED — the failures above are real, not cosmetic"
+    info  "  The endpoints below exist but at least one service is not running."
+  else
+    success "Deployment complete!"
+  fi
   echo
   info "Services:"
   info "  Vault:     https://${NOMAD01_IP}:8200"
@@ -1335,6 +1345,9 @@ EOF
   info "  Authentik: https://${NOMAD01_IP}:9443"
   echo
   info "To revert PVE DNS to your bootstrap network DNS (e.g. before purge): ./setup.sh --dev → d13"
+
+  [ "$_deploy_degraded" -ne 0 ] && return 1
+  return 0
   echo
 }
 

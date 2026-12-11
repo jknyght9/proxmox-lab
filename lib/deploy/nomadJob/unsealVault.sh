@@ -128,6 +128,17 @@ function isVaultSealed() {
 #
 # So verify at the END, not only at the flip, and fail loudly rather than
 # reporting success over a sealed cluster.
+# True when ANY Vault peer reports itself active (HTTP 200 on /sys/health).
+function _vaultClusterHasLeader() {
+  local proto="${1:-https}" ip code
+  for ip in $(_vaultPeerIPs 2>/dev/null); do
+    code=$(curl -sk -o /dev/null -w '%{http_code}' --connect-timeout 2 --max-time 5 \
+             "${proto}://${ip}:8200/v1/sys/health" 2>/dev/null)
+    [ "$code" = "200" ] && return 0
+  done
+  return 1
+}
+
 # waitForVaultActive <proto> <ip> [tries]
 # Wait until Vault has an ACTIVE node, not merely an unsealed one.
 #
@@ -155,7 +166,18 @@ function waitForVaultActive() {
              "${proto}://${ip}:8200/v1/sys/health" 2>/dev/null)
     case "$code" in
       200) success "Vault is active (leader elected)"; return 0 ;;
-      429) [ $((i % 5)) -eq 0 ] && info "  unsealed but standby — no leader yet (${i}/${tries})" ;;
+      429) # This node is a standby. That is fine on its own: a Vault standby
+           # forwards both reads AND writes to the active node, verified
+           # against this cluster with token/lookup-self and a KV write
+           # through a 429 peer. The condition we actually need is that the
+           # CLUSTER has a leader, not that this particular IP is it — the
+           # leader often lands on nomad02, and gating on nomad01 alone would
+           # spin for the full timeout and fail a perfectly healthy deploy.
+           if _vaultClusterHasLeader "$proto"; then
+             success "Vault is active (leader elected on another peer; this node forwards)"
+             return 0
+           fi
+           [ $((i % 5)) -eq 0 ] && info "  unsealed but standby — no leader on any peer yet (${i}/${tries})" ;;
       503) [ $((i % 5)) -eq 0 ] && info "  still sealed (${i}/${tries})" ;;
       501) [ $((i % 5)) -eq 0 ] && info "  not initialized yet (${i}/${tries})" ;;
       *)   [ $((i % 5)) -eq 0 ] && info "  HTTP ${code:-no response} (${i}/${tries})" ;;
@@ -181,9 +203,14 @@ function verifyVaultUnsealed() {
   fi
 
   local sealed_any=false ip state
+  # Read .sealed with has(), never `.sealed // "unknown"`: jq's // is
+  # null-OR-FALSE, so an UNSEALED Vault (sealed:false) came back "unknown" and
+  # every healthy peer was reported "unreachable", then "still sealed" after a
+  # successful re-unseal. That printed a red failure over a perfectly good
+  # Vault. The same trap is called out for `// true` at the top of this file.
   for ip in $ips; do
     state=$(curl -sk --max-time 5 "${proto}://${ip}:8200/v1/sys/seal-status" 2>/dev/null \
-            | jq -r '.sealed // "unknown"' 2>/dev/null)
+            | jq -r 'if has("sealed") then .sealed else "unknown" end' 2>/dev/null)
     case "$state" in
       false) info  "  ${ip}: unsealed" ;;
       true)  warn  "  ${ip}: SEALED"; sealed_any=true ;;
@@ -199,7 +226,7 @@ function verifyVaultUnsealed() {
   sealed_any=false
   for ip in $ips; do
     state=$(curl -sk --max-time 5 "${proto}://${ip}:8200/v1/sys/seal-status" 2>/dev/null \
-            | jq -r '.sealed // "unknown"' 2>/dev/null)
+            | jq -r 'if has("sealed") then .sealed else "unknown" end' 2>/dev/null)
     [ "$state" = "false" ] || { warn "  ${ip}: still sealed"; sealed_any=true; }
   done
 
