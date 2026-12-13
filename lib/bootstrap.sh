@@ -1159,7 +1159,7 @@ function generatePackerVarsFromBootstrap() {
   fi
 
   # Load service passwords if available
-  local ROOT_PASS="changeme123" SSH_PASS="changeme123" TEMPLATE_PASS="changeme123"
+  local ROOT_PASS="changeme123" TEMPLATE_PASS="changeme123"
   local PASSWORDS_FILE="$CRYPTO_DIR/service-passwords.json"
   if [ -f "$PASSWORDS_FILE" ]; then
     ROOT_PASS=$(jq -r '.packer_root_password // "changeme123"' "$PASSWORDS_FILE")

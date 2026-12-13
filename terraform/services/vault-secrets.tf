@@ -1,6 +1,7 @@
 # =============================================================================
 # Vault KV Secrets — generated passwords + cluster config
-# Replaces: credentials.sh (generateServicePasswords + syncSecretsToVault)
+# Replaces: credentials.sh (syncSecretsToVault, since removed). credentials.sh
+# now generates only the two Packer build passwords, which must exist before Vault.
 # =============================================================================
 
 # --- KV v2 Secrets Engine ---

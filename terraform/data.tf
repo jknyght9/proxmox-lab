@@ -3,7 +3,7 @@
 # =============================================================================
 #
 # Secrets stored in Vault KV v2 at secret/* and secret/config/*.
-# Written by syncSecretsToVault() in lib/credentials.sh during Vault setup.
+# Written by terraform/services/vault-secrets.tf during the Layer 2 apply.
 #
 # Conditional on vault_address being set — during initial bootstrap
 # (before Vault exists), count = 0 and no API calls are made.
