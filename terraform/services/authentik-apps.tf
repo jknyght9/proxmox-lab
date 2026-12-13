@@ -10,10 +10,16 @@
 # - Admin-only (var.sso_admin_groups): Pi-hole, Traefik, Nomad, Vault, LAM,
 #   UniFi DNS, UniFi
 # - Admin + user (var.sso_admin_groups + var.sso_user_groups): Netbox, Pulse,
-#   Forgejo, Kaneo, Kasm. In-app role split is per app (Netbox superuser vs
-#   read-only, Pulse groupRoleMappings, Forgejo --admin-group); Kasm's split is
-#   in Kasm's LDAP config and Kaneo's is manual (email-only linking).
-# - Ungated: Documentation (public), Uptime Kuma, Microsoft 365 tiles
+#   Forgejo, Kaneo, Kasm, Documentation, Uptime Kuma, Microsoft 365 tiles.
+#   In-app role split is per app (Netbox superuser vs read-only, Pulse
+#   groupRoleMappings, Forgejo --admin-group); Kasm's split is in Kasm's LDAP
+#   config and Kaneo's is manual (email-only linking).
+#
+# Nothing is left ungated: an application with no group binding is visible to
+# EVERY authenticated user, which made the dashboard show Documentation, Uptime
+# Kuma and the M365 tiles to accounts in no lab group at all. Gating the tile
+# does not protect the site behind it — docs and Uptime Kuma are served by
+# Traefik without an auth middleware.
 # =============================================================================
 
 resource "null_resource" "authentik_apps" {
@@ -171,6 +177,32 @@ resource "null_resource" "authentik_apps" {
                    echo "    - revoked stale group-binding on $_slug" ;;
               esac
             done || true
+      }
+
+      # join_group <username> <group-name>... — idempotent membership add.
+      # Authentik's bootstrap superuser (akadmin) is a LOCAL account, so the
+      # Samba AD LDAP source never places it in the lab role groups and the
+      # gating below would hide every admin tile from it. Safe against the LDAP
+      # membership sync: that sync keeps members whose user_membership_attribute
+      # (distinguishedName) is unset, which is true of local accounts.
+      join_group() {
+        _user="$1"; shift
+        _upk=$(curl -sk -H "Authorization: Bearer $TOKEN" "$API/core/users/?username=$_user" \
+          | jq -r --arg u "$_user" '[.results[] | select(.username == $u)][0].pk // empty')
+        if [ -z "$_upk" ]; then echo "    [i] user '$_user' not present — skip"; return 0; fi
+        for _g in "$@"; do
+          _gpk=$(group_pk "$_g")
+          if [ -z "$_gpk" ]; then echo "    [!] group '$_g' not in Authentik (AD sync pending?) — skip"; continue; fi
+          if curl -sk -H "Authorization: Bearer $TOKEN" "$API/core/groups/$_gpk/" \
+             | jq -e --arg u "$_user" '[.users_obj[]?.username] | index($u)' > /dev/null; then
+            echo "    = '$_user' already in '$_g'"
+          else
+            curl -sk -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+              -X POST "$API/core/groups/$_gpk/add_user/" \
+              -d "$(jq -nc --argjson pk "$_upk" '{pk:$pk}')" > /dev/null
+            echo "    + '$_user' -> '$_g'"
+          fi
+        done
       }
 
       # Get default flows
@@ -363,7 +395,7 @@ resource "null_resource" "authentik_apps" {
       fi
       %{endif}
 
-      # --- Documentation (launch URL only — no auth, public access) ---
+      # --- Documentation (launch URL only — the site itself needs no auth) ---
       echo '[+] Documentation...'
       create_or_get "core/applications" "slug" "docs" \
         "{\"name\":\"Documentation\",\"slug\":\"docs\",\"group\":\"Lab\",\"meta_launch_url\":\"https://docs.${var.dns_postfix}/\",\"open_in_new_tab\":true,\"meta_icon\":\"https://raw.githubusercontent.com/squidfunk/mkdocs-material/master/material/templates/.icons/logo.svg\",\"policy_engine_mode\":\"any\"}" > /dev/null
@@ -593,10 +625,13 @@ resource "null_resource" "authentik_apps" {
       # Best-effort convergence: don't let a single binding hiccup abort the
       # whole (idempotent) script; gate_app logs each bind/revoke/skip line.
       set +e
+      # Membership first: gating an app the local superuser cannot match locks
+      # akadmin out of its own dashboard.
+      join_group akadmin ${join(" ", var.sso_admin_groups)}
       for app in pihole traefik nomad vault lam unifi-dns unifi; do
         gate_app "$app" ${join(" ", var.sso_admin_groups)}
       done
-      for app in netbox pulse forgejo kaneo kasm; do
+      for app in netbox pulse forgejo kaneo kasm docs uptime-kuma teams outlook m365 sharepoint; do
         gate_app "$app" ${join(" ", var.sso_admin_groups)} ${join(" ", var.sso_user_groups)}
       done
       set -e

@@ -18,6 +18,13 @@ function generatePassword() {
   openssl rand -base64 48 | tr -dc 'a-zA-Z0-9!@#$%^&*' | head -c "$length"
 }
 
+# NOTE: Authentik's akadmin password is deliberately NOT generated here. It is
+# owned by Terraform (random_password.authentik_admin in
+# terraform/services/vault-secrets.tf) and published to Vault at
+# secret/authentik; the job reads it as AUTHENTIK_BOOTSTRAP_PASSWORD and
+# deployAll re-syncs it through the Authentik API. A second copy in this file
+# was never read by anything and only ever gave the operator a wrong password.
+
 # Generate and save all service passwords to crypto/service-passwords.json
 # This function is idempotent - it will not regenerate existing passwords.
 #
@@ -44,7 +51,6 @@ function generateServicePasswords() {
   local PIHOLE_ADMIN=$(generatePassword 20)
   local PIHOLE_ROOT=$(generatePassword 20)
   local KASM_ADMIN=$(generatePassword 20)
-  local AUTHENTIK_ADMIN=$(generatePassword 24)
   local PACKER_ROOT=$(generatePassword 16)
   local PACKER_SSH=$(generatePassword 16)
   local TEMPLATE_PASS=$(generatePassword 16)
@@ -53,7 +59,6 @@ function generateServicePasswords() {
     --arg pihole_admin "$PIHOLE_ADMIN" \
     --arg pihole_root "$PIHOLE_ROOT" \
     --arg kasm_admin "$KASM_ADMIN" \
-    --arg authentik_admin "$AUTHENTIK_ADMIN" \
     --arg packer_root "$PACKER_ROOT" \
     --arg packer_ssh "$PACKER_SSH" \
     --arg template_pass "$TEMPLATE_PASS" \
@@ -61,7 +66,6 @@ function generateServicePasswords() {
       pihole_admin_password: $pihole_admin,
       pihole_root_password: $pihole_root,
       kasm_admin_password: $kasm_admin,
-      authentik_admin_password: $authentik_admin,
       packer_root_password: $packer_root,
       packer_ssh_password: $packer_ssh,
       template_password: $template_pass,
@@ -92,13 +96,12 @@ function loadServicePasswords() {
   PIHOLE_ADMIN_PASSWORD=$(jq -r '.pihole_admin_password' "$PASSWORDS_FILE")
   PIHOLE_ROOT_PASSWORD=$(jq -r '.pihole_root_password' "$PASSWORDS_FILE")
   KASM_ADMIN_PASSWORD=$(jq -r '.kasm_admin_password' "$PASSWORDS_FILE")
-  AUTHENTIK_ADMIN_PASSWORD=$(jq -r '.authentik_admin_password // ""' "$PASSWORDS_FILE")
   PACKER_ROOT_PASSWORD=$(jq -r '.packer_root_password' "$PASSWORDS_FILE")
   PACKER_SSH_PASSWORD=$(jq -r '.packer_ssh_password' "$PASSWORDS_FILE")
   TEMPLATE_PASSWORD=$(jq -r '.template_password // ""' "$PASSWORDS_FILE")
 
   export PIHOLE_ADMIN_PASSWORD PIHOLE_ROOT_PASSWORD
-  export KASM_ADMIN_PASSWORD AUTHENTIK_ADMIN_PASSWORD PACKER_ROOT_PASSWORD PACKER_SSH_PASSWORD TEMPLATE_PASSWORD
+  export KASM_ADMIN_PASSWORD PACKER_ROOT_PASSWORD PACKER_SSH_PASSWORD TEMPLATE_PASSWORD
 }
 
 # Check if service passwords have been generated
