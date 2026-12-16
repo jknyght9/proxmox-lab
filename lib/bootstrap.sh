@@ -983,12 +983,14 @@ function generateTfvarsFromBootstrap() {
   # already reserving 6.0 of 7.8 GiB there. The ceiling that bites first is
   # RESERVABLE memory — the scheduler refuses to place once reservations are
   # exhausted, well before the guest is under real memory pressure.
-  local NOMAD_CORES NOMAD_MEMORY
+  local NOMAD_CORES NOMAD_MEMORY NOMAD_CPU_TYPE
   NOMAD_CORES=$(yamlGet "nomad.cores" 2>/dev/null || true)
   NOMAD_MEMORY=$(yamlGet "nomad.memory" 2>/dev/null || true)
-  case "$NOMAD_CORES"  in ''|null) NOMAD_CORES=4 ;; esac
-  case "$NOMAD_MEMORY" in ''|null) NOMAD_MEMORY=8192 ;; esac
-  info "  Nomad VMs:    ${NOMAD_CORES} cores, ${NOMAD_MEMORY} MB each"
+  NOMAD_CPU_TYPE=$(yamlGet "nomad.cpu_type" 2>/dev/null || true)
+  case "$NOMAD_CORES"    in ''|null) NOMAD_CORES=4 ;; esac
+  case "$NOMAD_MEMORY"   in ''|null) NOMAD_MEMORY=8192 ;; esac
+  case "$NOMAD_CPU_TYPE" in ''|null) NOMAD_CPU_TYPE="qemu64" ;; esac
+  info "  Nomad VMs:    ${NOMAD_CORES} cores, ${NOMAD_MEMORY} MB, cpu ${NOMAD_CPU_TYPE} each"
 
   for i in 0 1 2; do
     local idx=$((i % ${#CLUSTER_NODES[@]}))
@@ -996,14 +998,29 @@ function generateTfvarsFromBootstrap() {
     local nomad_ip="${BASE_IP}.${nomad_octet}"
     local nomad_name="nomad$(printf '%02d' $((i+1)))"
     local vm_id=$((905 + i))
-    NOMAD_CONFIGS_HCL+="  \"${nomad_name}\" = { vm_id = ${vm_id}, name = \"${nomad_name}\", ip = \"${nomad_ip}\", cores = ${NOMAD_CORES}, memory = ${NOMAD_MEMORY}, sockets = 1, cpu_type = \"qemu64\", disk_size = \"100G\", vm_state = \"running\", target_node = \"${target_node}\", target_storage = \"${RUNTIME_STORAGE}\" }\n"
+    NOMAD_CONFIGS_HCL+="  \"${nomad_name}\" = { vm_id = ${vm_id}, name = \"${nomad_name}\", ip = \"${nomad_ip}\", cores = ${NOMAD_CORES}, memory = ${NOMAD_MEMORY}, sockets = 1, cpu_type = \"${NOMAD_CPU_TYPE}\", disk_size = \"100G\", vm_state = \"running\", target_node = \"${target_node}\", target_storage = \"${RUNTIME_STORAGE}\" }\n"
     nomad_octet=$((nomad_octet + 1))
   done
 
   # Build Kasm VM config — single node at BASE.20 by convention (matches
   # CLAUDE.md VMID 930 and the previous .120 default scheme on 10.1.50.0/24).
+  #
+  # Sizing comes from bootstrap.yml for the same reason the Nomad block above
+  # does: these were hardcoded, so resizing kasm01 in the Proxmox UI was
+  # silently reverted the next time option 1 regenerated terraform.tfvars.
+  # cpu_type = "host" is worth setting on a loaded Kasm host — it exposes the
+  # physical CPU's instruction set instead of the qemu64 baseline.
+  local KASM_CORES KASM_MEMORY KASM_CPU_TYPE
+  KASM_CORES=$(yamlGet "kasm.cores" 2>/dev/null || true)
+  KASM_MEMORY=$(yamlGet "kasm.memory" 2>/dev/null || true)
+  KASM_CPU_TYPE=$(yamlGet "kasm.cpu_type" 2>/dev/null || true)
+  case "$KASM_CORES"    in ''|null) KASM_CORES=4 ;; esac
+  case "$KASM_MEMORY"   in ''|null) KASM_MEMORY=8192 ;; esac
+  case "$KASM_CPU_TYPE" in ''|null) KASM_CPU_TYPE="qemu64" ;; esac
+  info "  Kasm VM:      ${KASM_CORES} cores, ${KASM_MEMORY} MB, cpu ${KASM_CPU_TYPE}"
+
   local KASM_CONFIGS_HCL=""
-  KASM_CONFIGS_HCL="  \"kasm01\" = { vm_id = 930, name = \"kasm01\", ip = \"${BASE_IP}.20\", cores = 4, memory = 8192, disk_size = \"100G\", vm_state = \"running\", target_node = \"${CLUSTER_NODES[0]}\", target_storage = \"${RUNTIME_STORAGE}\" }\n"
+  KASM_CONFIGS_HCL="  \"kasm01\" = { vm_id = 930, name = \"kasm01\", ip = \"${BASE_IP}.20\", cores = ${KASM_CORES}, memory = ${KASM_MEMORY}, sockets = 1, cpu_type = \"${KASM_CPU_TYPE}\", disk_size = \"100G\", vm_state = \"running\", target_node = \"${CLUSTER_NODES[0]}\", target_storage = \"${RUNTIME_STORAGE}\" }\n"
 
   # Build-runner VM (Forgejo Actions, heavy image builds) — single node at
   # BASE.21 / VMID 935, placed on the second cluster node when there is one.

@@ -158,6 +158,8 @@ variable "kasm_vm_configs" {
     ip             = string
     cores          = number
     memory         = number
+    sockets        = optional(number, 1)
+    cpu_type       = optional(string, "qemu64")
     disk_size      = string
     vm_state       = string
     target_node    = string

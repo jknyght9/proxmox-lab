@@ -56,8 +56,9 @@ resource "proxmox_virtual_environment_vm" "kasm" {
   }
 
   cpu {
-    sockets = 1
+    sockets = each.value.sockets
     cores   = each.value.cores
+    type    = each.value.cpu_type
   }
 
   memory {

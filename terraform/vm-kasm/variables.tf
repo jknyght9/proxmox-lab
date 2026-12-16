@@ -65,11 +65,18 @@ variable "network_cidr_bits" {
 
 variable "vm_configs" {
   type = map(object({
-    vm_id          = number
-    name           = string
-    ip             = string
-    cores          = number
+    vm_id = number
+    name  = string
+    ip    = string
+    cores = number
+    # Raise `memory` and set cpu_type = "host" for a Kasm host under real
+    # session load; "host" exposes the physical CPU's features (AES-NI, AVX)
+    # instead of the qemu64 baseline, at the cost of live migration to a node
+    # with a different CPU. Both default to the previous hardcoded values, so
+    # omitting them changes nothing.
     memory         = number
+    sockets        = optional(number, 1)
+    cpu_type       = optional(string, "qemu64")
     disk_size      = string
     vm_state       = string
     target_node    = string
