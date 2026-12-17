@@ -224,6 +224,9 @@ resource "null_resource" "unifi_dns_records" {
     records_hash = sha256(jsonencode(local.unifi_dns_records))
     controller   = var.unifi_address
     site         = var.unifi_site
+    # Re-run when the AD zone or the DC set changes, or the forward never
+    # reaches an existing deployment.
+    ad_forward = var.deploy_samba_ad ? "${lower(var.ad_realm)}:${join(",", local.samadcon_dc_hosts)}" : ""
     # Persisted so the destroy-time provisioner (self.* only) can reach nomad01
     # and talk to the controller — destroy provisioners may not reference var.*.
     nomad01       = local.nomad01_ip
@@ -250,6 +253,13 @@ resource "null_resource" "unifi_dns_records" {
       unifi_address = var.unifi_address
       unifi_site    = var.unifi_site
       desired_json  = jsonencode(local.unifi_dns_records)
+
+      # Forward the whole AD zone to the DCs. Empty (and therefore skipped)
+      # unless Samba AD is deployed. See the long comment in the template for
+      # why the whole zone and not the _msdcs/_tcp/_udp subtrees: UniFi's
+      # FORWARD_DOMAIN validator rejects underscore labels outright.
+      ad_forward_zone = var.deploy_samba_ad ? lower(var.ad_realm) : ""
+      ad_forward_ips  = var.deploy_samba_ad ? join(" ", local.samadcon_dc_hosts) : ""
     })
     destination = "/tmp/unifi-dns-reconcile.sh"
   }
