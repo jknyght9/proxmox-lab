@@ -50,13 +50,6 @@ locals {
     # See terraform/services/templates/traefik.nomad.hcl.tpl.
     uptime-kuma = { recordsize = "128K", description = "Uptime Kuma embedded MariaDB" }
     docs        = { recordsize = "128K", description = "MkDocs build artifacts" }
-    # LAM has three distinct mount paths: apache+php config (image-provided),
-    # the LAM server profile (lam.conf — the only one with real state), and
-    # PHP sessions (ephemeral). Nomad CSI has no subpath semantics so each
-    # gets its own dataset rather than three subdirs of one share.
-    lam-config  = { recordsize = "128K", description = "LAM apache/php config (mostly image defaults)" }
-    lam-profile = { recordsize = "128K", description = "LAM server profile (lam.conf + admin bind)" }
-    lam-session = { recordsize = "128K", description = "LAM PHP sessions (ephemeral)" }
     # SAMADCON, LAM's replacement. Three mounts rather than LAM's three for
     # different reasons: the certificate so it survives a restart, the Samba
     # client state, and the audit trail, which is the record of who changed

@@ -22,12 +22,12 @@ Select option 4 from the setup menu:
 
 ```bash
 ./setup.sh
-# 4) Samba AD + LDAP Account Manager
+# 4) Samba AD + SAMADCON console
 ```
 
 This deploys:
 1. Samba AD domain controllers
-2. LDAP Account Manager (LAM) for web-based user management
+2. SAMADCON for web-based user, group and group policy management
 3. Service accounts (`domain-join-svc`, `authentik-sync`, `lam-admin`)
 4. DNS forwarding rules in Pi-hole for the AD realm
 

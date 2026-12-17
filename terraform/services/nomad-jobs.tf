@@ -97,27 +97,6 @@ resource "nomad_job" "uptime_kuma" {
   detach = false
 }
 
-resource "nomad_job" "lam" {
-  count = var.deploy_lam ? 1 : 0
-  depends_on = [
-    vault_policy.lam,
-    vault_jwt_auth_backend_role.lam,
-    vault_kv_secret_v2.cluster_config,
-    null_resource.nomad_vault_config,
-    null_resource.lam_bootstrap,
-    vault_kv_secret_v2.lam,
-    vault_kv_secret_v2.samba_ad_accounts,
-    nomad_csi_volume_registration.lam_config,
-    nomad_csi_volume_registration.lam_profile,
-    nomad_csi_volume_registration.lam_session,
-  ]
-
-  jobspec = templatefile("${path.module}/templates/lam.nomad.hcl.tpl", {
-    dns_postfix = var.dns_postfix
-  })
-  detach = false
-}
-
 # SAMADCON - the Samba AD console that replaces LAM.
 #
 # No vault_policy / vault_jwt_auth_backend_role in depends_on, and no vault

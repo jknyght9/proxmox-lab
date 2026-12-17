@@ -76,7 +76,7 @@ one rule, free to drift.
 ### Optional Services
 ```
  3) Kasm Workspaces               - Remote desktop platform
- 4) Samba AD + LAM                - Active Directory + LDAP Account Manager
+ 4) Samba AD + SAMADCON           - Active Directory + web console (users, groups, GPOs)
  5) Uptime Kuma                   - Service health monitoring
  6) Netbox                        - Inventory management (DCIM/IPAM)
  8) Tailscale subnet routers      - Reach lab IPs from the tailnet
@@ -192,7 +192,9 @@ Rendered by `nomad_job` resources in `terraform/services/nomad-jobs.tf`:
 - **authentik.nomad.hcl.tpl** — Authentik identity provider (SSO, OIDC, SAML, LDAP)
 - **authentik-ldap-outpost.nomad.hcl.tpl** — Authentik LDAP outpost (Kasm credential passthrough)
 - **samba-ad.nomad.hcl.tpl** — Samba AD Domain Controllers (DC01 on nomad01, DC02 on nomad02)
-- **lam.nomad.hcl.tpl** — LDAP Account Manager (web UI for AD)
+- **samadcon.nomad.hcl.tpl** — Samba AD console: users, groups, GPO editor. Replaced LAM
+  2026-12-17. Per-admin Kerberos, no service account, so no Vault role. The only
+  job here on Nomad bridge networking (the image hardcodes 8000/8080/8443).
 - **uptime-kuma.nomad.hcl.tpl** — Uptime Kuma service health monitoring (port 3001)
 - **netbox.nomad.hcl.tpl** — Netbox DCIM/IPAM (postgres + redis + server + worker + housekeeping)
 - **docs.nomad.hcl.tpl** — MkDocs documentation site
