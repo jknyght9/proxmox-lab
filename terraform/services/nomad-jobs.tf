@@ -105,6 +105,8 @@ resource "nomad_job" "lam" {
     vault_kv_secret_v2.cluster_config,
     null_resource.nomad_vault_config,
     null_resource.lam_bootstrap,
+    vault_kv_secret_v2.lam,
+    vault_kv_secret_v2.samba_ad_accounts,
     nomad_csi_volume_registration.lam_config,
     nomad_csi_volume_registration.lam_profile,
     nomad_csi_volume_registration.lam_session,

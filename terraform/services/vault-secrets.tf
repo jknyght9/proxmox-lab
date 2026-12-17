@@ -184,6 +184,18 @@ resource "random_password" "unifi_dns_session" {
   keepers = { service = "unifi-dns" }
 }
 
+# LAM master configuration password. Guards LAM's own configuration editor
+# (the "LAM configuration" link), NOT the directory: logging in to manage
+# accounts uses an AD account from the profile's Admins list. The image
+# re-derives the {SSHA} in config.cfg from $LAM_PASSWORD on every start, so
+# this is not stateful and needs no prevent_destroy.
+resource "random_password" "lam_master" {
+  count   = var.deploy_lam ? 1 : 0
+  length  = 24
+  special = false
+  keepers = { service = "lam" }
+}
+
 # --- Write Secrets to Vault KV ---
 
 resource "vault_kv_secret_v2" "pihole" {
@@ -200,6 +212,15 @@ resource "vault_kv_secret_v2" "kasm" {
   name  = "kasm"
   data_json = jsonencode({
     admin_password = random_password.kasm_admin.result
+  })
+}
+
+resource "vault_kv_secret_v2" "lam" {
+  count = var.deploy_lam ? 1 : 0
+  mount = vault_mount.secret.path
+  name  = "lam"
+  data_json = jsonencode({
+    master_password = random_password.lam_master[0].result
   })
 }
 
