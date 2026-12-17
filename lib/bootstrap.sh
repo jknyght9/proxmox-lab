@@ -978,7 +978,7 @@ function generateTfvarsFromBootstrap() {
   # silently reverted the next time option 1 regenerated terraform.tfvars.
   #
   # 8 GiB is tight in practice: nine service templates pin themselves to nomad01
-  # (authentik, csi-controller, netbox-sync, pulse, uptime-kuma, lam, docs,
+  # (authentik, csi-controller, netbox-sync, pulse, uptime-kuma, samadcon, docs,
   # samba-ad DC01, unifi-dns), and with only a few of them deployed Nomad was
   # already reserving 6.0 of 7.8 GiB there. The ceiling that bites first is
   # RESERVABLE memory — the scheduler refuses to place once reservations are

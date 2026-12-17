@@ -112,6 +112,31 @@ build {
     ]
   }
 
+  # The kernel evaluates the nft and legacy iptables backends both, but Docker
+  # maintains its rules in only one. If a node ever runs dockerd under the other
+  # backend, the abandoned copy keeps its blanket
+  #   -A DOCKER ! -i docker0 -o docker0 -j DROP
+  # with no per-port ACCEPT above it, and every published port silently becomes
+  # unreachable from other hosts while the live backend looks correct. Seen on
+  # one node 2026-12-17; the other two were clean, so it is drift rather than a
+  # design fault. ExecStartPre is what makes the prune safe: dockerd rebuilds
+  # its own chains immediately after.
+  provisioner "file" {
+    source      = "files/docker-prune-stale-iptables.sh"
+    destination = "/tmp/docker-prune-stale-iptables.sh"
+  }
+
+  provisioner "shell" {
+    inline = [
+      "echo '[+] Installing the stale-iptables prune as a docker.service ExecStartPre'",
+      "sudo install -m 0755 -o root -g root /tmp/docker-prune-stale-iptables.sh /usr/local/sbin/docker-prune-stale-iptables",
+      "rm -f /tmp/docker-prune-stale-iptables.sh",
+      "sudo mkdir -p /etc/systemd/system/docker.service.d",
+      "printf '[Service]\\nExecStartPre=-/usr/local/sbin/docker-prune-stale-iptables\\n' | sudo tee /etc/systemd/system/docker.service.d/prune-stale-iptables.conf > /dev/null",
+      "sudo systemctl daemon-reload"
+    ]
+  }
+
   provisioner "shell" {
     inline = [
       "echo '[+] Installing keepalived for Traefik HA'",

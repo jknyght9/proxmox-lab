@@ -198,7 +198,7 @@ function writeServicesTfvars() {
   }
 
   local PREV_DEPLOY_TRAEFIK PREV_DEPLOY_DNS_RECORDS
-  local PREV_DEPLOY_AUTHENTIK PREV_DEPLOY_SAMBA_AD PREV_DEPLOY_LAM
+  local PREV_DEPLOY_AUTHENTIK PREV_DEPLOY_SAMBA_AD PREV_DEPLOY_SAMADCON
   local PREV_DEPLOY_UPTIME_KUMA PREV_DEPLOY_NETBOX PREV_DEPLOY_TAILSCALE
   local PREV_DEPLOY_CSI PREV_DEPLOY_UNIFI_DNS PREV_DEPLOY_PULSE
   local PREV_DEPLOY_FORGEJO PREV_DEPLOY_KANEO PREV_DEPLOY_FORGEJO_RUNNER
@@ -212,7 +212,7 @@ function writeServicesTfvars() {
   PREV_DEPLOY_DNS_RECORDS=$(_preserve_bool "deploy_dns_records" "true")
   PREV_DEPLOY_AUTHENTIK=$(_preserve_bool "deploy_authentik"   "false")
   PREV_DEPLOY_SAMBA_AD=$(_preserve_bool  "deploy_samba_ad"    "false")
-  PREV_DEPLOY_LAM=$(_preserve_bool       "deploy_lam"         "false")
+  PREV_DEPLOY_SAMADCON=$(_preserve_bool  "deploy_samadcon"    "false")
   PREV_DEPLOY_UPTIME_KUMA=$(_preserve_bool "deploy_uptime_kuma" "false")
   PREV_DEPLOY_NETBOX=$(_preserve_bool    "deploy_netbox"      "false")
   PREV_DEPLOY_TAILSCALE=$(_preserve_bool "deploy_tailscale"   "false")
@@ -320,7 +320,7 @@ deploy_traefik     = ${PREV_DEPLOY_TRAEFIK}
 deploy_dns_records = ${PREV_DEPLOY_DNS_RECORDS}
 deploy_authentik   = ${PREV_DEPLOY_AUTHENTIK}
 deploy_samba_ad    = ${PREV_DEPLOY_SAMBA_AD}
-deploy_lam         = ${PREV_DEPLOY_LAM}
+deploy_samadcon    = ${PREV_DEPLOY_SAMADCON}
 deploy_uptime_kuma = ${PREV_DEPLOY_UPTIME_KUMA}
 deploy_netbox      = ${PREV_DEPLOY_NETBOX}
 deploy_tailscale   = ${PREV_DEPLOY_TAILSCALE}

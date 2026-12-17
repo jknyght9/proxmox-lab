@@ -1477,7 +1477,7 @@ function showMenu() {
   echo
   echo -e "  ${C_BOLD}Optional Services${C_RESET}"
   echo "    3) Kasm Workspaces"
-  echo "    4) Samba AD + LDAP Account Manager"
+  echo "    4) Samba AD + SAMADCON console"
   echo "    5) Uptime Kuma (monitoring)"
   echo "    6) Netbox (inventory management)"
   echo "    8) Tailscale subnet routers"
@@ -1551,7 +1551,7 @@ while true; do
 
     # Optional services
     3)  enableLayer1Service "kasm";;
-    4)  enableService "samba_ad" && enableService "lam";;
+    4)  enableService "samba_ad" && enableService "samadcon";;
     5)  enableService "uptime_kuma";;
     6)  enableService "netbox";;
     8)  enableService "tailscale";;

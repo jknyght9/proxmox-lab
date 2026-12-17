@@ -43,7 +43,13 @@ for f in cert.pem key.pem ca.pem; do
     cp -a "$TLS_DIR/$f" "$TLS_DIR/$f.autogen.bak"
   fi
 done
-printf '%s\n' "$CERT"  > "$TLS_DIR/cert.pem"
+# GnuTLS (which is what Samba uses) sends exactly what is in the certfile as
+# the chain, so the intermediate has to be IN this file. With the leaf alone
+# every client that holds only the root CA gets
+#   unable to verify the first certificate  (openssl verify code 21)
+# which is what Authentik's LDAP source and SAMADCON both saw. ca.pem below
+# stays the trust anchor; this is the chain presented on the wire.
+printf '%s\n%s\n' "$CERT" "$CHAIN" > "$TLS_DIR/cert.pem"
 printf '%s\n' "$CHAIN" > "$TLS_DIR/ca.pem"
 printf '%s\n' "$KEY"   > "$TLS_DIR/key.pem"
 chown root:root "$TLS_DIR/cert.pem" "$TLS_DIR/ca.pem" "$TLS_DIR/key.pem"

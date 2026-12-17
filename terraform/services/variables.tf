@@ -146,9 +146,16 @@ variable "deploy_uptime_kuma" {
   default = false
 }
 
-variable "deploy_lam" {
-  type    = bool
-  default = false
+variable "deploy_samadcon" {
+  type        = bool
+  description = "Samba AD console (GPO editor, per-admin Kerberos). Replaces LAM."
+  default     = false
+}
+
+variable "samadcon_image" {
+  type        = string
+  description = "SAMADCON container image. Pinned, not :latest - this one holds AD."
+  default     = "ghcr.io/onlinecrash24/samadcon:0.6.38"
 }
 
 variable "deploy_netbox" {
@@ -285,7 +292,7 @@ variable "pulse_pve_host" {
 # requests (Authentik emits group NAMES, so these must match exactly).
 # --- SSO application role groups (canonical — one source of truth) -----------
 # The lab's two role groups, used across every SSO-integrated app. Admin-only
-# apps (Vault, Nomad, Traefik, Pi-hole, LAM, UniFi, UniFi DNS) bind ONLY
+# apps (Vault, Nomad, Traefik, Pi-hole, SAMADCON, UniFi, UniFi DNS) bind ONLY
 # sso_admin_groups; shared apps (Netbox, Pulse, Forgejo, Kaneo, Kasm) bind both
 # groups and map admins -> admin / users -> basic role inside the app.
 #
@@ -374,7 +381,7 @@ variable "proxmox_node_ips" {
 }
 
 # =============================================================================
-# AD Configuration (used by samba-dc, lam, domain-join)
+# AD Configuration (used by samba-dc, samadcon, domain-join)
 # =============================================================================
 
 variable "ad_realm" {

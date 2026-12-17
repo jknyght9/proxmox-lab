@@ -63,112 +63,6 @@ resource "nomad_csi_volume_registration" "uptime_kuma" {
   }
 }
 
-# --- lam (LDAP Account Manager) — three separate shares -----------------------
-# LAM has three distinct container mount paths (apache config, server profile,
-# PHP sessions). Each gets its own dataset+share since Nomad CSI doesn't
-# support subpath mounting.
-resource "nomad_csi_volume_registration" "lam_config" {
-  count = var.deploy_csi && var.deploy_lam ? 1 : 0
-
-  depends_on = [
-    nomad_job.csi_controller,
-    nomad_job.csi_node,
-    null_resource.nas_share,
-  ]
-
-  plugin_id   = "nfs"
-  volume_id   = "lam-config-data"
-  name        = "lam-config-data"
-  external_id = "${local.csi_server}#${local.csi_share_path["lam-config"]}#"
-
-  capability {
-    access_mode     = "multi-node-multi-writer"
-    attachment_mode = "file-system"
-  }
-
-  parameters = {
-    server = local.csi_server
-    share  = local.csi_share_path["lam-config"]
-  }
-  context = {
-    server = local.csi_server
-    share  = local.csi_share_path["lam-config"]
-  }
-
-  mount_options {
-    fs_type     = "nfs"
-    mount_flags = ["nfsvers=4.1", "hard"]
-  }
-}
-
-resource "nomad_csi_volume_registration" "lam_profile" {
-  count = var.deploy_csi && var.deploy_lam ? 1 : 0
-
-  depends_on = [
-    nomad_job.csi_controller,
-    nomad_job.csi_node,
-    null_resource.nas_share,
-  ]
-
-  plugin_id   = "nfs"
-  volume_id   = "lam-profile-data"
-  name        = "lam-profile-data"
-  external_id = "${local.csi_server}#${local.csi_share_path["lam-profile"]}#"
-
-  capability {
-    access_mode     = "multi-node-multi-writer"
-    attachment_mode = "file-system"
-  }
-
-  parameters = {
-    server = local.csi_server
-    share  = local.csi_share_path["lam-profile"]
-  }
-  context = {
-    server = local.csi_server
-    share  = local.csi_share_path["lam-profile"]
-  }
-
-  mount_options {
-    fs_type     = "nfs"
-    mount_flags = ["nfsvers=4.1", "hard"]
-  }
-}
-
-resource "nomad_csi_volume_registration" "lam_session" {
-  count = var.deploy_csi && var.deploy_lam ? 1 : 0
-
-  depends_on = [
-    nomad_job.csi_controller,
-    nomad_job.csi_node,
-    null_resource.nas_share,
-  ]
-
-  plugin_id   = "nfs"
-  volume_id   = "lam-session-data"
-  name        = "lam-session-data"
-  external_id = "${local.csi_server}#${local.csi_share_path["lam-session"]}#"
-
-  capability {
-    access_mode     = "multi-node-multi-writer"
-    attachment_mode = "file-system"
-  }
-
-  parameters = {
-    server = local.csi_server
-    share  = local.csi_share_path["lam-session"]
-  }
-  context = {
-    server = local.csi_server
-    share  = local.csi_share_path["lam-session"]
-  }
-
-  mount_options {
-    fs_type     = "nfs"
-    mount_flags = ["nfsvers=4.1", "hard"]
-  }
-}
-
 # --- authentik (Postgres + media/branding) ------------------------------------
 resource "nomad_csi_volume_registration" "authentik_pg" {
   count = var.deploy_csi && var.deploy_authentik ? 1 : 0
@@ -479,5 +373,112 @@ resource "nomad_csi_volume_registration" "docs" {
   mount_options {
     fs_type     = "nfs"
     mount_flags = ["nfsvers=4.1", "hard", "ro"]
+  }
+}
+
+# --- samadcon (Samba AD console) ---------------------------------------------
+# Three shares because Nomad CSI has no subpath
+# semantics, so each container mount path needs its own NFS share. The volumes
+# arrive root-owned and the container runs as uid 1000 with every capability
+# dropped, so the job's prestart task chowns them before the console starts.
+resource "nomad_csi_volume_registration" "samadcon_tls" {
+  count = var.deploy_csi && var.deploy_samadcon ? 1 : 0
+
+  depends_on = [
+    nomad_job.csi_controller,
+    nomad_job.csi_node,
+    null_resource.nas_share,
+  ]
+
+  plugin_id   = "nfs"
+  volume_id   = "samadcon-tls-data"
+  name        = "samadcon-tls-data"
+  external_id = "${local.csi_server}#${local.csi_share_path["samadcon-tls"]}#"
+
+  capability {
+    access_mode     = "multi-node-multi-writer"
+    attachment_mode = "file-system"
+  }
+
+  parameters = {
+    server = local.csi_server
+    share  = local.csi_share_path["samadcon-tls"]
+  }
+  context = {
+    server = local.csi_server
+    share  = local.csi_share_path["samadcon-tls"]
+  }
+
+  mount_options {
+    fs_type     = "nfs"
+    mount_flags = ["nfsvers=4.1", "hard"]
+  }
+}
+
+resource "nomad_csi_volume_registration" "samadcon_data" {
+  count = var.deploy_csi && var.deploy_samadcon ? 1 : 0
+
+  depends_on = [
+    nomad_job.csi_controller,
+    nomad_job.csi_node,
+    null_resource.nas_share,
+  ]
+
+  plugin_id   = "nfs"
+  volume_id   = "samadcon-data"
+  name        = "samadcon-data"
+  external_id = "${local.csi_server}#${local.csi_share_path["samadcon-data"]}#"
+
+  capability {
+    access_mode     = "multi-node-multi-writer"
+    attachment_mode = "file-system"
+  }
+
+  parameters = {
+    server = local.csi_server
+    share  = local.csi_share_path["samadcon-data"]
+  }
+  context = {
+    server = local.csi_server
+    share  = local.csi_share_path["samadcon-data"]
+  }
+
+  mount_options {
+    fs_type     = "nfs"
+    mount_flags = ["nfsvers=4.1", "hard"]
+  }
+}
+
+resource "nomad_csi_volume_registration" "samadcon_logs" {
+  count = var.deploy_csi && var.deploy_samadcon ? 1 : 0
+
+  depends_on = [
+    nomad_job.csi_controller,
+    nomad_job.csi_node,
+    null_resource.nas_share,
+  ]
+
+  plugin_id   = "nfs"
+  volume_id   = "samadcon-logs"
+  name        = "samadcon-logs"
+  external_id = "${local.csi_server}#${local.csi_share_path["samadcon-logs"]}#"
+
+  capability {
+    access_mode     = "multi-node-multi-writer"
+    attachment_mode = "file-system"
+  }
+
+  parameters = {
+    server = local.csi_server
+    share  = local.csi_share_path["samadcon-logs"]
+  }
+  context = {
+    server = local.csi_server
+    share  = local.csi_share_path["samadcon-logs"]
+  }
+
+  mount_options {
+    fs_type     = "nfs"
+    mount_flags = ["nfsvers=4.1", "hard"]
   }
 }

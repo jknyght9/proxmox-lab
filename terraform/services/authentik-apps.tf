@@ -7,7 +7,7 @@
 #
 # Access control (codified as Authentik group PolicyBindings — see the gate_app
 # helper + the gating loop near the end of this script):
-# - Admin-only (var.sso_admin_groups): Pi-hole, Traefik, Nomad, Vault, LAM,
+# - Admin-only (var.sso_admin_groups): Pi-hole, Traefik, Nomad, Vault, SAMADCON,
 #   UniFi DNS, UniFi
 # - Admin + user (var.sso_admin_groups + var.sso_user_groups): Netbox, Pulse,
 #   Forgejo, Kaneo, Kasm, Documentation, Uptime Kuma, Microsoft 365 tiles.
@@ -29,7 +29,7 @@ resource "null_resource" "authentik_apps" {
   triggers = {
     dns_postfix      = var.dns_postfix
     deploy_uptime    = var.deploy_uptime_kuma
-    deploy_lam       = var.deploy_lam
+    deploy_samadcon  = var.deploy_samadcon
     deploy_netbox    = var.deploy_netbox
     deploy_unifi_dns = var.deploy_unifi_dns
     deploy_pulse     = var.deploy_pulse
@@ -257,13 +257,14 @@ resource "null_resource" "authentik_apps" {
       PROXY_PKS="$PROXY_PKS,$UKUMA_PK"
       %{endif}
 
-      %{if var.deploy_lam}
-      echo '[+] LAM...'
-      LAM_PK=$(create_or_get "providers/proxy" "name" "LDAP Account Manager" \
-        "{\"name\":\"LDAP Account Manager\",\"authorization_flow\":\"$AUTHZ_FLOW\",\"invalidation_flow\":\"$INVAL_FLOW\",\"mode\":\"forward_single\",\"external_host\":\"https://lam.${var.dns_postfix}\"}")
-      create_or_get "core/applications" "slug" "lam" \
-        "{\"name\":\"LDAP Account Manager\",\"slug\":\"lam\",\"provider\":$LAM_PK,\"group\":\"Admin\",\"meta_launch_url\":\"https://lam.${var.dns_postfix}/\",\"open_in_new_tab\":true,\"meta_icon\":\"https://raw.githubusercontent.com/homarr-labs/dashboard-icons/main/png/ldap-account-manager.png\",\"policy_engine_mode\":\"any\"}" > /dev/null
-      PROXY_PKS="$PROXY_PKS,$LAM_PK"
+
+      %{if var.deploy_samadcon}
+      echo '[+] SAMADCON...'
+      SAMADCON_PK=$(create_or_get "providers/proxy" "name" "SAMADCON" \
+        "{\"name\":\"SAMADCON\",\"authorization_flow\":\"$AUTHZ_FLOW\",\"invalidation_flow\":\"$INVAL_FLOW\",\"mode\":\"forward_single\",\"external_host\":\"https://samadcon.${var.dns_postfix}\"}")
+      create_or_get "core/applications" "slug" "samadcon" \
+        "{\"name\":\"Samba AD Console\",\"slug\":\"samadcon\",\"provider\":$SAMADCON_PK,\"group\":\"Admin\",\"meta_launch_url\":\"https://samadcon.${var.dns_postfix}/\",\"open_in_new_tab\":true,\"meta_icon\":\"$ICON/svg/samba.svg\",\"policy_engine_mode\":\"any\"}" > /dev/null
+      PROXY_PKS="$PROXY_PKS,$SAMADCON_PK"
       %{endif}
 
       %{if var.deploy_netbox}
@@ -628,7 +629,7 @@ resource "null_resource" "authentik_apps" {
       # Membership first: gating an app the local superuser cannot match locks
       # akadmin out of its own dashboard.
       join_group akadmin ${join(" ", var.sso_admin_groups)}
-      for app in pihole traefik nomad vault lam unifi-dns unifi; do
+      for app in pihole traefik nomad vault samadcon unifi-dns unifi; do
         gate_app "$app" ${join(" ", var.sso_admin_groups)}
       done
       for app in netbox pulse forgejo kaneo kasm docs uptime-kuma teams outlook m365 sharepoint; do
