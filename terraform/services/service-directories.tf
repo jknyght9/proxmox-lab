@@ -109,3 +109,20 @@ resource "null_resource" "samba_directories" {
     ]
   }
 }
+
+# --- SAMADCON -----------------------------------------------------------------
+locals {
+  # The domain controllers SAMADCON talks to, which are also the resolvers it
+  # uses: Kerberos and DC discovery both go through SRV records that exist
+  # only in the AD zone. Mirrors the dc01/dc02 placement hardcoded in
+  # templates/samba-ad.nomad.hcl.tpl; a single-node lab gets DC01 only.
+  #
+  # There is no resolv.conf null_resource for this job, unlike the DC
+  # containers: SAMADCON runs on Nomad bridge networking, where the network
+  # stanza's dns block is the supported mechanism and a bind mount over
+  # /etc/resolv.conf would race Nomad's own.
+  samadcon_dc_hosts = compact([
+    var.nomad_node_ips["nomad01"],
+    length(var.nomad_node_ips) > 1 ? var.nomad_node_ips["nomad02"] : "",
+  ])
+}

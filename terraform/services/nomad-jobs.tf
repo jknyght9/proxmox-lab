@@ -118,6 +118,41 @@ resource "nomad_job" "lam" {
   detach = false
 }
 
+# SAMADCON - the Samba AD console that replaces LAM.
+#
+# No vault_policy / vault_jwt_auth_backend_role in depends_on, and no vault
+# stanza in the jobspec: it holds no service account and reads no secret.
+# Each administrator signs in with their own AD credentials.
+resource "nomad_job" "samadcon" {
+  count = var.deploy_samadcon ? 1 : 0
+  depends_on = [
+    nomad_csi_volume_registration.samadcon_tls,
+    nomad_csi_volume_registration.samadcon_data,
+    nomad_csi_volume_registration.samadcon_logs,
+  ]
+
+  jobspec = templatefile("${path.module}/templates/samadcon.nomad.hcl.tpl", {
+    dns_postfix    = var.dns_postfix
+    samadcon_image = var.samadcon_image
+    ad_realm_upper = upper(var.ad_realm)
+    ad_realm_lower = lower(var.ad_realm)
+
+    # The DCs it talks to, and the resolvers it uses. IPs rather than names:
+    # the docs allow either and the DC's own name is read from its rootDSE,
+    # so this works even before a replica's host record has replicated.
+    dc_hosts    = join(",", local.samadcon_dc_hosts)
+    dns_servers = join(", ", [for ip in local.samadcon_dc_hosts : "\"${ip}\""])
+
+    # Every Nomad node, because Traefik is a system job and any of them may
+    # be the hop in front, plus the CNI bridge gateway, which is the source
+    # address a connection arrives from when Traefik and this alloc are on
+    # the same node. 172.26.64.1 is Nomad's default bridge_network_subnet
+    # gateway; this cluster does not override it.
+    trusted_proxies = join(",", concat(values(var.nomad_node_ips), ["172.26.64.1"]))
+  })
+  detach = false
+}
+
 # Removed: nomad_job.backup. The explicit tar+pg_dump backup Nomad job
 # was replaced in Phase 2/3 by ZFS snapshots on the cluster_state NAS
 # (configured via storage.snapshots in bootstrap.yml). See

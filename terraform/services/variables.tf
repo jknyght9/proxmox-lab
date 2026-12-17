@@ -151,6 +151,18 @@ variable "deploy_lam" {
   default = false
 }
 
+variable "deploy_samadcon" {
+  type        = bool
+  description = "Samba AD console (GPO editor, per-admin Kerberos). Replaces LAM."
+  default     = false
+}
+
+variable "samadcon_image" {
+  type        = string
+  description = "SAMADCON container image. Pinned, not :latest - this one holds AD."
+  default     = "ghcr.io/onlinecrash24/samadcon:0.6.38"
+}
+
 variable "deploy_netbox" {
   type        = bool
   description = "Deploy Netbox inventory management"

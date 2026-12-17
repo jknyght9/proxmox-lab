@@ -41,6 +41,9 @@ locals {
     # Pulse monitoring (behind Traefik) — only when deployed
     var.deploy_pulse ? ["${local.traefik_ip} pulse pulse.${var.dns_postfix}"] : [],
 
+    # SAMADCON Samba AD console (behind Traefik) — only when deployed
+    var.deploy_samadcon ? ["${local.traefik_ip} samadcon samadcon.${var.dns_postfix}"] : [],
+
     # Forgejo Git hosting (behind Traefik) — only when deployed
     var.deploy_forgejo ? ["${local.traefik_ip} git git.${var.dns_postfix}"] : [],
 
