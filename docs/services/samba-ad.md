@@ -7,7 +7,7 @@ Samba AD provides Active Directory Domain Services for the lab environment. It d
 | Property | Value |
 |----------|-------|
 | **Nomad Job** | `samba-ad` |
-| **Image** | `nowsci/samba-domain:latest` |
+| **Image** | `ghcr.io/jknyght9/samba-ad-dc:latest` |
 | **Type** | `service` (2 task groups) |
 | **DC01 Node** | Pinned to `nomad01` |
 | **DC02 Node** | Pinned to `nomad02` |

@@ -63,11 +63,34 @@ resource "null_resource" "lam_bootstrap" {
 # Samba DC uses local storage on each node — never on shared storage
 # (POSIX-ACL semantics, AD replication handles redundancy). One mkdir
 # per DC's host VM.
+#
+# Each DC also gets its own resolv.conf, bind-mounted over /etc/resolv.conf by
+# the job. A domain controller MUST resolve through DNS that serves its own
+# zone: DRS identifies a replication partner by <objectGUID>._msdcs.<forest>,
+# and those CNAMEs exist only in Samba's internal DNS. Without this the
+# container inherits the host's stub resolver, which on a `dns_backend: unifi`
+# lab forwards to the gateway and knows nothing of _msdcs or the SRV records.
+# drepl then fails every sync with NT_STATUS_OBJECT_NAME_NOT_FOUND, surfaced by
+# samba-tool as WERR_FILE_NOT_FOUND. Diagnosed 2026-12-16 after 1638 consecutive
+# failures: `drs replicate --local <dest> <source>` succeeded (it takes a
+# hostname) while DsReplicaSync failed (it takes the GUID CNAME).
+#
+# A replica lists the first DC ahead of itself, because at join time its own
+# DNS does not hold the zone yet. Docker ignores --dns under
+# network_mode = host, so this has to be a mount rather than a dns_servers
+# setting.
 resource "null_resource" "samba_directories" {
   for_each = var.deploy_samba_ad ? {
-    dc01 = { node = "nomad01", ip = var.nomad_node_ips["nomad01"], dir = "/opt/samba-dc01" }
-    dc02 = length(var.nomad_node_ips) > 1 ? { node = "nomad02", ip = var.nomad_node_ips["nomad02"], dir = "/opt/samba-dc02" } : null
+    dc01 = { node = "nomad01", ip = var.nomad_node_ips["nomad01"], dir = "/opt/samba-dc01", resolvers = [var.nomad_node_ips["nomad01"]] }
+    dc02 = length(var.nomad_node_ips) > 1 ? { node = "nomad02", ip = var.nomad_node_ips["nomad02"], dir = "/opt/samba-dc02", resolvers = [var.nomad_node_ips["nomad01"], var.nomad_node_ips["nomad02"]] } : null
   } : {}
+
+  # Without triggers a null_resource runs once and never again, so a change to
+  # the resolver list would never reach an existing deployment.
+  triggers = {
+    resolvers = join(",", each.value.resolvers)
+    realm     = var.ad_realm
+  }
 
   connection {
     type        = "ssh"
@@ -80,6 +103,8 @@ resource "null_resource" "samba_directories" {
     inline = [
       "sudo mkdir -p ${each.value.dir}/samba/private ${each.value.dir}/krb5",
       "[ -f ${each.value.dir}/smb.conf ] || sudo touch ${each.value.dir}/smb.conf",
+      "printf '%s\\n' '# Managed by terraform/services/service-directories.tf' ${join(" ", [for r in each.value.resolvers : "'nameserver ${r}'"])} 'search ${lower(var.ad_realm)}' 'options timeout:1 attempts:2 edns0' | sudo tee ${each.value.dir}/resolv.conf > /dev/null",
+      "sudo chmod 0644 ${each.value.dir}/resolv.conf",
       "echo '[+] Samba DC directory prepared at ${each.value.dir} on ${each.value.node}'",
     ]
   }

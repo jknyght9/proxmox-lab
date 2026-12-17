@@ -572,7 +572,7 @@ The integration uses JWT-based authentication instead of long-lived tokens:
 - **samba-dc.hcl**: Policy for Samba AD DCs to read secrets from `secret/data/samba-ad`
 
 ### Samba AD Configuration
-- **Docker Image**: `nowsci/samba-domain:latest` (supports both JOIN=false for provisioning and JOIN=true for replica)
+- **Docker Image**: `ghcr.io/jknyght9/samba-ad-dc:latest` (supports both JOIN=false for provisioning and JOIN=true for replica)
 - **Secrets**: Stored in Vault at `secret/data/samba-ad` (admin_password, authentik_sync credentials)
 - **Storage**: Uses GlusterFS subdirectories (`/srv/gluster/nomad-data/samba-dc01`, `samba-dc02`)
 - **Vault Integration**: Job uses `vault { role = "samba-dc" }` stanza
