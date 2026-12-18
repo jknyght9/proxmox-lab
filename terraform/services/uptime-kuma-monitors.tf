@@ -42,13 +42,18 @@ locals {
   uptime_kuma_monitors = merge(
     # Vault and Nomad are Layer 1 — always present whenever Layer 2 runs.
     {
-      # uninitcode/sealedcode keep an uninitialized or sealed Vault reported
-      # as reachable. Without them Vault answers 501/503 during the two-phase
-      # TLS bootstrap and after every unseal-pending restart, and the monitor
-      # flaps on a Vault that is in fact up.
+      # uninitcode/sealedcode/standbyok keep a Vault that is up but not
+      # serving as the active node reported as reachable. Without them Vault
+      # answers 501/503 during the two-phase TLS bootstrap and after every
+      # unseal-pending restart, and 429 on any Raft standby. Vault here is a
+      # 3-node Raft cluster, so leadership moves and vault_address names one
+      # fixed node: without standbyok the monitor reads DOWN whenever that
+      # node is not the leader, which is normal and healthy. Confirmed
+      # 2026-12-18: vault_address answered 429 (initialized, unsealed,
+      # standby) while the leader was on another node.
       vault = {
         name                  = "Vault"
-        url                   = "${var.vault_address}/v1/sys/health?uninitcode=200&sealedcode=200"
+        url                   = "${var.vault_address}/v1/sys/health?uninitcode=200&sealedcode=200&standbyok=true"
         description           = "Vault API health (sealed/uninitialized still count as reachable)"
         ignore_tls            = true
         accepted_status_codes = ["200-299"]
@@ -75,7 +80,7 @@ locals {
       }
       vault-pki = {
         name                  = "Vault via Traefik"
-        url                   = "https://vault.${var.dns_postfix}/v1/sys/health?uninitcode=200&sealedcode=200"
+        url                   = "https://vault.${var.dns_postfix}/v1/sys/health?uninitcode=200&sealedcode=200&standbyok=true"
         description           = "Vault through Traefik: proves the router and the Vault PKI wildcard cert"
         ignore_tls            = true
         accepted_status_codes = ["200-299"]

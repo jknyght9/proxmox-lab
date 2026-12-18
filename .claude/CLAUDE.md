@@ -696,17 +696,21 @@ with Disable Auth set, `server.js` auto-logs-in on connect and emits
 
 | Monitor | URL | Created when |
 |---|---|---|
-| Vault | `<vault_address>/v1/sys/health?uninitcode=200&sealedcode=200` | always |
+| Vault | `<vault_address>/v1/sys/health?uninitcode=200&sealedcode=200&standbyok=true` | always |
 | Nomad | `<nomad_address>/v1/status/leader` | always |
 | Traefik | `http://<traefik VIP or nomad01>:8081/ping` | `deploy_traefik` |
-| Vault via Traefik | `https://vault.<dns_postfix>/v1/sys/health?uninitcode=200&sealedcode=200` | `deploy_traefik` |
+| Vault via Traefik | `https://vault.<dns_postfix>/v1/sys/health?uninitcode=200&sealedcode=200&standbyok=true` | `deploy_traefik` |
 | Authentik | `http://<nomad01>:9000/-/health/live/` | `deploy_authentik` |
 | Pi-hole | `http://<DNS VIP or dns-01>/admin/` | `dns_backends` contains `pihole` |
 
-`uninitcode=200&sealedcode=200` is load-bearing on both Vault monitors: Vault
-answers 501/503 while uninitialized or sealed, which it legitimately is during
-the two-phase TLS bootstrap and after every restart pending unseal. Without
-the query the monitor flaps on a Vault that is up. The Pi-hole monitor also
+`uninitcode=200&sealedcode=200&standbyok=true` is load-bearing on both Vault
+monitors. Vault answers 501/503 while uninitialized or sealed, which it
+legitimately is during the two-phase TLS bootstrap and after every restart
+pending unseal, and **429 on any Raft standby**. Vault runs HA Raft and
+`vault_address` names one fixed node, so leadership moving off that node is
+normal: without `standbyok` the monitor reads DOWN on a healthy cluster.
+Confirmed 2026-12-18, when `vault_address` answered 429 with
+`"standby":true` and the leader sat on another Nomad node. The Pi-hole monitor also
 accepts `300-399`, because v6 bounces `/admin/` to the login page.
 
 **Idempotency is create-if-absent, matched on monitor name** — the same
