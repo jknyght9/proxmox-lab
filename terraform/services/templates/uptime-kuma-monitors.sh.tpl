@@ -87,6 +87,13 @@ function payload(m) {
     saveResponse: false,
     saveErrorResponse: true,
     responseMaxLength: 1024,
+    // json-query only. jsonPath is a JSONATA expression (NOT JSONPath, despite
+    // the field name) evaluated against the parsed body; it must reduce to a
+    // single primitive, so aggregate with $sum()/$count() rather than letting
+    // it return a sequence. Operators server-side are > >= < <= != == contains.
+    jsonPath: m.json_path || "",
+    jsonPathOperator: m.json_path_operator || "==",
+    expectedValue: m.expected_value === undefined ? "" : String(m.expected_value),
     dns_resolve_type: m.dns_resolve_type || "A",
     dns_resolve_server: m.dns_resolve_server || "",
     docker_container: "",

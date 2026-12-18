@@ -711,12 +711,34 @@ with Disable Auth set, `server.js` auto-logs-in on connect and emits
 | Kasm | http | `https://kasm.<dns_postfix>/api/__healthcheck` | `kasm_ip != ""` |
 | Samba DC0N LDAPS | port | `<dc ip>:636` | `deploy_samba_ad`, one per DC |
 | Samba DC0N DNS | dns | `dc0N.<ad_realm>` resolved against `<dc ip>` | `deploy_samba_ad`, one per DC |
+| Forgejo runner | json-query | `<nomad_address>/v1/job/forgejo-runner/summary`, `$sum(Summary.*.Running) >= 1` | `deploy_forgejo_runner` |
 | Pi-hole | http | `http://<DNS VIP or dns-01>/admin/` | `dns_backends` contains `pihole` |
 
-**Three monitor types, not one.** The script sends `type` from the entry and
+**Four monitor types, not one.** The script sends `type` from the entry and
 defaults it to `http`. `port` is a bare TCP connect (`hostname` + `port`, url
-ignored) and `dns` resolves `hostname` against `dns_resolve_server`. The AD
-DCs need both because they serve no HTTP at all.
+ignored), `dns` resolves `hostname` against `dns_resolve_server`, and
+`json-query` fetches a URL and asserts on the body. The AD DCs need the first
+two because they serve no HTTP at all; the runner needs the third.
+
+`json-query` takes `json_path`, `json_path_operator` and `expected_value`.
+**`jsonPath` is a JSONATA expression, not JSONPath**, despite the field name,
+and it must reduce to a single primitive: a query returning a sequence is
+rejected server-side, so aggregate with `$sum()` or `$count()`. The operators
+`server/util-server.js` accepts are `>` `>=` `<` `<=` `!=` `==` `contains`.
+
+**The Forgejo runner is monitored through Nomad, not Forgejo.** act_runner
+publishes no HTTP at all (`forgejo-runner generate-config` on 13.1.0 exposes
+only cache ports) and the job carries no `service{}` stanza on purpose. The
+authoritative "can it take jobs" answer is Forgejo's
+`GET /api/v1/admin/actions/runners`, whose `status` field reports online, but
+that endpoint is admin-authenticated (401 otherwise) and using it would put
+the first credential into Uptime Kuma's database, to be stored and rotated
+there. The Nomad job summary needs none and catches what actually breaks: the
+allocation dying, dind failing to start, and a missing or expired
+registration token (`run.sh` exits 1, the task fails, `Running` drops to 0).
+It does not catch a runner that is up while Forgejo considers it offline. The
+query is `$sum(Summary.*.Running)` rather than `Summary.runner.Running` so
+renaming the task group cannot silently break it.
 
 **Per-node monitors are not redundant with the cluster-level ones.** They
 answer a different question, and each catches a failure the other cannot see:

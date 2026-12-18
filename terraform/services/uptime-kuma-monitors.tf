@@ -210,6 +210,35 @@ locals {
       }
     } : {},
 
+    # The Forgejo Actions runner publishes no HTTP at all: act_runner has no
+    # health or metrics listener (confirmed against `forgejo-runner
+    # generate-config` on 13.1.0, which exposes only cache ports), and the job
+    # deliberately carries no service{} stanza. The authoritative "can it take
+    # jobs" answer lives in Forgejo's GET /api/v1/admin/actions/runners, but
+    # that needs an admin token, and putting one in Uptime Kuma's database
+    # would hand this file its first credential to store and rotate. So this
+    # asks Nomad instead, which needs none.
+    #
+    # It covers the failures that actually happen: the allocation dying, dind
+    # failing to start, and a missing or expired registration token (run.sh
+    # exits 1, the task fails, Running drops to 0). It does NOT cover a runner
+    # that is up while Forgejo has marked it offline - only the Forgejo API
+    # sees that, at the cost above.
+    #
+    # $sum(Summary.*.Running) rather than Summary.runner.Running so renaming
+    # the task group does not silently break the query. JSONATA, not JSONPath.
+    var.deploy_forgejo_runner ? {
+      forgejo-runner = {
+        name               = "Forgejo runner"
+        type               = "json-query"
+        url                = "${var.nomad_address}/v1/job/forgejo-runner/summary"
+        json_path          = "$sum(Summary.*.Running)"
+        json_path_operator = ">="
+        expected_value     = "1"
+        description        = "Forgejo Actions runner allocation is running (Nomad job summary)"
+      }
+    } : {},
+
     # --- Samba AD domain controllers --------------------------------------
     #
     # The DCs serve no HTTP, so these are the two non-http monitor types.
