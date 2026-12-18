@@ -651,9 +651,16 @@ nomad job restart tailscale
 - Node not registering: Verify auth key hasn't expired, check `docker logs`
 
 ### Uptime Kuma Configuration
-- **Docker Image**: `louislam/uptime-kuma:2` (embedded MariaDB —
+- **Docker Image**: `louislam/uptime-kuma:2.5.13` (embedded MariaDB —
   `UPTIME_KUMA_ENABLE_EMBEDDED_MARIADB=1` is baked in; no external DB
-  sidecar required)
+  sidecar required). **Pin an exact 2.x version.** `:latest` still points at
+  the 1.x line (last pushed 2026-09-16, where 2.5.13 shipped 2026-12-01), so
+  it is a downgrade that cannot read this volume's MariaDB files, and `:2`
+  floats so the version moves under a redeploy with no diff to review.
+  2.x schema upgrades run forward on first start and are **not** reversible,
+  so snapshot the NAS dataset before bumping:
+  `POST /api/v2.0/pool/snapshot {"dataset":"<pool>/<root>/uptime-kuma","name":"..."}`
+  (the endpoint is `pool/snapshot`; `zfs/snapshot` is a 404 on TrueNAS 25.x).
 - **Port**: 3001 (HTTP)
 - **Storage**: `/srv/gluster/nomad-data/uptime-kuma` (MariaDB data files
   in 2.x; not compatible with 1.x SQLite `kuma.db`)
@@ -813,12 +820,23 @@ in the `remote-exec` propagates it. The per-service gates (`deploy_traefik`,
 services this site does not run.
 
 **Version sensitivity:** the Socket.io event names and the `add` payload were
-read from the 2.2.1 source (`server/server.js`, `src/pages/EditMonitor.vue`'s
+read from the source (`server/server.js`, `src/pages/EditMonitor.vue`'s
 `monitorDefaults`) and are not a stable public API. `server.js`
-`JSON.stringify`s `kafkaProducerBrokers`, `kafkaProducerSaslOptions`,
-`conditions` and `rabbitmqNodes` unconditionally, so the script sends the full
-default payload — omitting one stores the string `"undefined"`. Re-check the
-payload against the source when bumping the image.
+`JSON.stringify`s `accepted_statuscodes`, `conditions`,
+`kafkaProducerBrokers`, `kafkaProducerSaslOptions` and `rabbitmqNodes`
+unconditionally, so the script sends the full default payload — omitting one
+stores the string `"undefined"`. Re-check against the source when bumping the
+image, with:
+
+```bash
+CID=$(docker ps -q --filter name=uptime-kuma | head -1)
+docker exec $CID sh -c 'grep -oE "JSON.stringify\(monitor\.[a-zA-Z]+" /app/server/server.js | sort -u'
+docker exec $CID sh -c 'grep -cE "emit\(\"autoLogin\"" /app/server/server.js'
+```
+
+Re-verified on 2.5.13 (2026-12-18): the same five stringified fields, and
+`autoLogin` plus the `add` / `deleteMonitor` / `getMonitorList` events all
+unchanged, so the contract held across 2.2.1 -> 2.5.13.
 
 ### Backups
 
