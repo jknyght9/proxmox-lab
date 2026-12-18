@@ -719,10 +719,17 @@ Delete it in the UI (or rename it in the map) to have it recreated.
 an unconfigured Uptime Kuma accepts no commands, so the order is:
 
 1. set `deploy_uptime_kuma = true` and apply Layer 2 — brings up the Nomad job
-2. browse `https://status.<dns_postfix>/` and create the first admin (manual:
-   Uptime Kuma exposes no provisioning API for it)
-3. Settings → Security → Disable Auth (manual, same reason)
-4. apply Layer 2 again — the monitors are created on this pass
+2. browse `https://status.<dns_postfix>/` and **pick the database** in the
+   setup wizard. 2.x lands on `/setup-database` and sits there logging
+   "Waiting for user action...", and **socket.io does not start until this is
+   answered**, so the reconciler cannot even reach a `setup` state: it reports
+   the socket as unreachable. `UPTIME_KUMA_ENABLE_EMBEDDED_MARIADB=1` is baked
+   into the image and makes embedded MariaDB available, but does NOT answer the
+   wizard. Found 2026-12-18 on an instance that had been running, and
+   monitoring nothing, since 2026-12-11.
+3. create the first admin (manual: Uptime Kuma exposes no provisioning API)
+4. Settings → Security → Disable Auth (manual, same reason)
+5. apply Layer 2 again — the monitors are created on this pass
 
 A fresh deploy reaches step 1 with nothing to talk to, and the gating copes at
 two levels. `count = var.deploy_uptime_kuma ? 1 : 0` keeps the whole
@@ -730,8 +737,8 @@ two levels. `count = var.deploy_uptime_kuma ? 1 : 0` keeps the whole
 until the operator opts in, so Layer 2 plans exactly as it does without this
 file. Once enabled, the script itself exits **0 with a message** on every
 state that is not ready rather than failing the apply: container not running,
-socket unreachable, `setup` (no admin yet), or `loginRequired` (auth still
-on). A real failure still fails loudly — a rejected `add` exits 1 and `set -e`
+socket unreachable (which is also what the setup-database wizard looks like),
+`setup` (no admin yet), or `loginRequired` (auth still on). A real failure still fails loudly — a rejected `add` exits 1 and `set -e`
 in the `remote-exec` propagates it. The per-service gates (`deploy_traefik`,
 `deploy_authentik`, `dns_backends`) keep monitors from being created for
 services this site does not run.
