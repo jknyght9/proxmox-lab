@@ -658,21 +658,91 @@ nomad job restart tailscale
 - **Storage**: `/srv/gluster/nomad-data/uptime-kuma` (MariaDB data files
   in 2.x; not compatible with 1.x SQLite `kuma.db`)
 - **DNS**: `status.<dns_postfix>` via Traefik
-- **First-time setup** (manual, UI only — Uptime Kuma does not expose
-  env-var-based admin provisioning):
-  1. Browse to `https://status.<dns_postfix>/`, create the first admin.
-  2. Configure monitors.
-  3. **If you want to disable auth** (typical in-cluster use): Settings
-     → Security → Disable Auth. Persists across restarts because the
-     gluster volume is mounted reliably by the mount-race fix.
+- **Auth**: local auth is turned OFF (Settings → Security → Disable Auth)
+  because Authentik's `forward_single` proxy provider fronts it — see the
+  `uptime-kuma` application in `terraform/services/authentik-apps.tf`.
 
-**Suggested Monitors:**
-- Vault: `http://nomad01:8200/v1/sys/health?uninitcode=200&sealedcode=200`
-- Authentik: `http://nomad01:9000/-/health/live/`
-- Traefik: `http://nomad01:8081/ping`
-- Nomad: `http://nomad01:4646/v1/status/leader`
-- Pi-hole: `http://dns-01:80/admin/`
-- Vault PKI: `https://vault.<dns_postfix>/v1/sys/health` (use -k for self-signed)
+**Monitors are declarative.** `terraform/services/uptime-kuma-monitors.tf`
+defines them in a `locals` map and reconciles them with a `null_resource`
+gated on `var.deploy_uptime_kuma`, which SSHes to nomad01 and runs
+`templates/uptime-kuma-monitors.sh.tpl` — the same shape as
+`pulse-config.tf` and `netbox-inventory.tf`. Every URL is derived from
+`var.vault_address`, `var.nomad_address`, `var.dns_postfix` and the
+`local.traefik_ip` / `local.dns_target_ip` / `local.nomad01_ip` helpers, so
+nothing site-specific lives in the repo.
+
+**Why a script and not a Terraform provider.** Two independent reasons:
+
+1. **Uptime Kuma has no write API over HTTP.** At 2.2.1 the whole of
+   `server/routers/api-router.js` is `/api/entry-page` plus six read-only
+   `/api/badge/*` routes. `add`, `editMonitor`, `getMonitorList` and
+   `deleteMonitor` are all **Socket.io** events in `server/server.js`. There
+   is no REST endpoint to curl.
+2. **The community provider cannot be gated.** `breml/uptimekuma` dials
+   Uptime Kuma while Terraform *configures* it, and Terraform configures a
+   provider whenever a resource of its type appears in the configuration even
+   when every instance is gated to zero. Declaring it would make Layer 2
+   unplannable whenever Uptime Kuma is absent, which is the default. This is
+   the same failure mode `providers.tf` already records for
+   `e-breuninger/netbox`.
+
+The script therefore talks Socket.io, using the `socket.io-client` that ships
+in the image's own production `node_modules` (it is a `dependencies` entry, so
+`npm ci --omit=dev` keeps it). The release image has `WORKDIR /app` and no
+`USER`, so it runs as root; `NODE_PATH=/app/node_modules` points `require()`
+at it while the script itself sits in `/tmp`. **No credentials anywhere:**
+with Disable Auth set, `server.js` auto-logs-in on connect and emits
+`autoLogin`, so there is no credential variable and no Vault secret to rotate.
+
+| Monitor | URL | Created when |
+|---|---|---|
+| Vault | `<vault_address>/v1/sys/health?uninitcode=200&sealedcode=200` | always |
+| Nomad | `<nomad_address>/v1/status/leader` | always |
+| Traefik | `http://<traefik VIP or nomad01>:8081/ping` | `deploy_traefik` |
+| Vault via Traefik | `https://vault.<dns_postfix>/v1/sys/health?uninitcode=200&sealedcode=200` | `deploy_traefik` |
+| Authentik | `http://<nomad01>:9000/-/health/live/` | `deploy_authentik` |
+| Pi-hole | `http://<DNS VIP or dns-01>/admin/` | `dns_backends` contains `pihole` |
+
+`uninitcode=200&sealedcode=200` is load-bearing on both Vault monitors: Vault
+answers 501/503 while uninitialized or sealed, which it legitimately is during
+the two-phase TLS bootstrap and after every restart pending unseal. Without
+the query the monitor flaps on a Vault that is up. The Pi-hole monitor also
+accepts `300-399`, because v6 bounces `/admin/` to the login page.
+
+**Idempotency is create-if-absent, matched on monitor name** — the same
+`create_or_get` shape as `authentik-apps.tf`. Re-running never duplicates, and
+a monitor an operator has since tuned in the UI is left alone. The flip side:
+changing a URL in the `locals` map does **not** rewrite an existing monitor.
+Delete it in the UI (or rename it in the map) to have it recreated.
+
+**Bootstrap sequencing.** Nothing here can create the first admin account, and
+an unconfigured Uptime Kuma accepts no commands, so the order is:
+
+1. set `deploy_uptime_kuma = true` and apply Layer 2 — brings up the Nomad job
+2. browse `https://status.<dns_postfix>/` and create the first admin (manual:
+   Uptime Kuma exposes no provisioning API for it)
+3. Settings → Security → Disable Auth (manual, same reason)
+4. apply Layer 2 again — the monitors are created on this pass
+
+A fresh deploy reaches step 1 with nothing to talk to, and the gating copes at
+two levels. `count = var.deploy_uptime_kuma ? 1 : 0` keeps the whole
+`null_resource` — SSH connection, rendered script and all — out of the plan
+until the operator opts in, so Layer 2 plans exactly as it does without this
+file. Once enabled, the script itself exits **0 with a message** on every
+state that is not ready rather than failing the apply: container not running,
+socket unreachable, `setup` (no admin yet), or `loginRequired` (auth still
+on). A real failure still fails loudly — a rejected `add` exits 1 and `set -e`
+in the `remote-exec` propagates it. The per-service gates (`deploy_traefik`,
+`deploy_authentik`, `dns_backends`) keep monitors from being created for
+services this site does not run.
+
+**Version sensitivity:** the Socket.io event names and the `add` payload were
+read from the 2.2.1 source (`server/server.js`, `src/pages/EditMonitor.vue`'s
+`monitorDefaults`) and are not a stable public API. `server.js`
+`JSON.stringify`s `kafkaProducerBrokers`, `kafkaProducerSaslOptions`,
+`conditions` and `rabbitmqNodes` unconditionally, so the script sends the full
+default payload — omitting one stores the string `"undefined"`. Re-check the
+payload against the source when bumping the image.
 
 ### Backups
 
