@@ -8,6 +8,14 @@ job "traefik" {
       port "http" { static = 80 }
       port "https" { static = 443 }
       port "dashboard" { static = 8081 }
+%{ if forgejo_enabled ~}
+      # Raw-TCP entrypoint for Forgejo git-over-SSH. Students connect to
+      # git.${dns_postfix}:2222; Traefik forwards to Forgejo's internal SSH
+      # listener (2224 on nomad03) via the forgejo-ssh TCP router, so the
+      # advertised port works from whichever node holds the Traefik VIP —
+      # Forgejo's host-port 2222 only ever bound on its pinned node (nomad03).
+      port "gitssh" { static = 2222 }
+%{ endif ~}
     }
 
     # Vault integration — each Traefik alloc mints its own wildcard cert
@@ -57,6 +65,11 @@ job "traefik" {
           # keeping some slowloris protection (0 would be unlimited).
           "--entrypoints.websecure.transport.respondingTimeouts.readTimeout=2h",
           "--entrypoints.traefik.address=:8081",
+%{ if forgejo_enabled ~}
+          # Forgejo git-SSH: raw TCP, no TLS (the forgejo-ssh router uses
+          # HostSNI(`*`)). Backend is Forgejo's internal 2224 on nomad03.
+          "--entrypoints.gitssh.address=:2222",
+%{ endif ~}
           "--providers.nomad=true",
           "--providers.nomad.endpoint.address=http://127.0.0.1:4646",
           "--providers.nomad.exposedByDefault=false",
