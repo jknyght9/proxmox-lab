@@ -49,11 +49,20 @@ const desired = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 // unconditionally, so omitting one stores the string "undefined".
 function payload(m) {
   return {
-    type: "http",
+    // "http" unless the entry asks for another type. "port" is a bare TCP
+    // connect (hostname + port, url ignored) and "dns" resolves `hostname`
+    // against `dns_resolve_server`. Both are what the AD DCs need: they
+    // serve no HTTP at all.
+    type: m.type || "http",
     name: m.name,
     description: m.description,
     parent: null,
-    url: m.url,
+    // Kuma's own form seeds url with the literal "https://" for non-http
+    // types and validates the field regardless of type, so a port/dns entry
+    // still needs something here.
+    url: m.url || "https://",
+    hostname: m.hostname === undefined ? null : m.hostname,
+    port: m.port === undefined ? null : m.port,
     method: "GET",
     body: null,
     headers: null,
@@ -67,19 +76,19 @@ function payload(m) {
     timeout: m.timeout,
     retryOnlyOnStatusCodeFailure: false,
     notificationIDList: {},
-    ignoreTls: m.ignore_tls,
+    ignoreTls: m.ignore_tls === undefined ? false : m.ignore_tls,
     upsideDown: false,
     // Internal PKI certs rotate on their own schedule and these hostnames
     // have no WHOIS record, so neither expiry notifier is useful here.
     expiryNotification: false,
     domainExpiryNotification: false,
     maxredirects: 10,
-    accepted_statuscodes: m.accepted_status_codes,
+    accepted_statuscodes: m.accepted_status_codes || [ "200-299" ],
     saveResponse: false,
     saveErrorResponse: true,
     responseMaxLength: 1024,
-    dns_resolve_type: "A",
-    dns_resolve_server: "",
+    dns_resolve_type: m.dns_resolve_type || "A",
+    dns_resolve_server: m.dns_resolve_server || "",
     docker_container: "",
     docker_host: null,
     proxyId: null,

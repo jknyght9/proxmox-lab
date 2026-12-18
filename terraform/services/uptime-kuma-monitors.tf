@@ -67,6 +67,20 @@ locals {
       }
     },
 
+    # Per-node Nomad agents. The cluster monitor above answers "does the
+    # cluster still have a leader"; these answer "which node went away".
+    # Without them a single monitor on var.nomad_address reports DOWN when
+    # nomad01 dies even though the cluster re-elects and carries on, and
+    # reports nothing at all when nomad02 or nomad03 dies.
+    { for node, ip in var.nomad_node_ips : "nomad-${node}" => {
+      name                  = "Nomad ${node}"
+      url                   = "http://${ip}:4646/v1/agent/health"
+      description           = "Nomad agent on ${node} (server + client healthy)"
+      ignore_tls            = false
+      accepted_status_codes = ["200-299"]
+      }
+    },
+
     # Traefik's ping endpoint, and the Vault vhost behind it — the second one
     # is what catches a broken router or an expired wildcard while Vault
     # itself is healthy.
@@ -87,6 +101,21 @@ locals {
       }
     } : {},
 
+    # Traefik is a `system` job, so it runs on every node, but the monitor
+    # above follows the keepalived VIP and therefore only ever checks
+    # whichever node currently holds it. A Traefik that has died on a backup
+    # node never moves the VIP (it is already elsewhere) and so never shows
+    # up — until the VIP fails over onto it and everything breaks at once.
+    var.deploy_traefik ? {
+      for node, ip in var.nomad_node_ips : "traefik-${node}" => {
+        name                  = "Traefik ${node}"
+        url                   = "http://${ip}:8081/ping"
+        description           = "Traefik ping on ${node} (the standby instances the VIP monitor cannot see)"
+        ignore_tls            = false
+        accepted_status_codes = ["200-299"]
+      }
+    } : {},
+
     # Authentik is pinned to nomad01 by its job constraint.
     var.deploy_authentik ? {
       authentik = {
@@ -97,6 +126,120 @@ locals {
         accepted_status_codes = ["200-299"]
       }
     } : {},
+
+    # --- Application tier, checked THROUGH Traefik by hostname ------------
+    #
+    # These are `service` jobs that Nomad may reschedule onto any node, so a
+    # hardcoded node:port monitor would report DOWN every time an allocation
+    # moved. The Traefik hostname follows the service, and checking it also
+    # proves the router, the wildcard cert and DNS on the way past. The cost
+    # is that a failure here does not say WHICH layer broke; the per-node
+    # Traefik monitors above are what separate "proxy down" from "app down".
+    var.deploy_forgejo ? {
+      forgejo = {
+        name                  = "Forgejo"
+        url                   = "https://git.${var.dns_postfix}/"
+        description           = "Forgejo web UI through Traefik"
+        ignore_tls            = true
+        accepted_status_codes = ["200-299"]
+      }
+    } : {},
+
+    # /login/ rather than /: Netbox bounces / to the login page, and
+    # /api/status/ answers 403 without a token. The login page is the
+    # cheapest URL that proves Django and its Postgres are both alive.
+    var.deploy_netbox ? {
+      netbox = {
+        name                  = "Netbox"
+        url                   = "https://netbox.${var.dns_postfix}/login/"
+        description           = "Netbox login page (proves Django + Postgres)"
+        ignore_tls            = true
+        accepted_status_codes = ["200-299"]
+      }
+    } : {},
+
+    # nomad_job.docs carries no count, so the docs site is always deployed
+    # and its monitor needs no gate. It is checked through Traefik like the
+    # rest of the application tier.
+    {
+      docs = {
+        name                  = "Docs"
+        url                   = "https://docs.${var.dns_postfix}/"
+        description           = "MkDocs documentation site through Traefik"
+        ignore_tls            = true
+        accepted_status_codes = ["200-299"]
+      }
+    },
+
+    var.deploy_pulse ? {
+      pulse = {
+        name                  = "Pulse"
+        url                   = "https://pulse.${var.dns_postfix}/"
+        description           = "Pulse Proxmox monitoring UI through Traefik"
+        ignore_tls            = true
+        accepted_status_codes = ["200-299"]
+      }
+    } : {},
+
+    # SAMADCON sits behind the authentik@file middleware, so an unauthenticated
+    # GET is answered with a 302 to Authentik rather than by SAMADCON itself.
+    # That still discriminates: if the allocation dies Traefik deregisters the
+    # service and the hostname stops resolving to a router at all. What it
+    # does NOT prove is that SAMADCON can still reach the DCs — the LDAPS
+    # monitors below cover that half.
+    var.deploy_samadcon ? {
+      samadcon = {
+        name                  = "SAMADCON"
+        url                   = "https://samadcon.${var.dns_postfix}/"
+        description           = "SAMADCON through Traefik (302 to Authentik is the healthy answer)"
+        ignore_tls            = true
+        accepted_status_codes = ["200-299", "300-399"]
+      }
+    } : {},
+
+    # Kasm is a Layer 1 VM, not a Nomad job, so it is gated on its IP being
+    # set rather than on a deploy_* flag. /api/__healthcheck is Kasm's own
+    # endpoint and needs no credentials.
+    var.kasm_ip != "" ? {
+      kasm = {
+        name                  = "Kasm"
+        url                   = "https://kasm.${var.dns_postfix}/api/__healthcheck"
+        description           = "Kasm Workspaces health endpoint"
+        ignore_tls            = true
+        accepted_status_codes = ["200-299"]
+      }
+    } : {},
+
+    # --- Samba AD domain controllers --------------------------------------
+    #
+    # The DCs serve no HTTP, so these are the two non-http monitor types.
+    # Both halves are needed and they fail independently:
+    #   - LDAPS (636) proves Samba is up and serving the directory, which is
+    #     what Authentik's LDAP source and SAMADCON actually consume.
+    #   - the DNS check proves the AD DNS role, which is a separate failure
+    #     mode and the one that actually bit this lab: a DC can hold 636 open
+    #     while answering nothing useful for its own zone.
+    # Indexed off local.samadcon_dc_hosts so a single-node lab gets DC01 only.
+    var.deploy_samba_ad ? merge([
+      for idx, ip in local.samadcon_dc_hosts : {
+        "samba-ldaps-dc0${idx + 1}" = {
+          name        = "Samba DC0${idx + 1} LDAPS"
+          type        = "port"
+          hostname    = ip
+          port        = 636
+          description = "LDAPS on DC0${idx + 1} (the port Authentik and SAMADCON bind to)"
+        }
+        "samba-dns-dc0${idx + 1}" = {
+          name               = "Samba DC0${idx + 1} DNS"
+          type               = "dns"
+          hostname           = "dc0${idx + 1}.${lower(var.ad_realm)}"
+          port               = 53
+          dns_resolve_server = ip
+          dns_resolve_type   = "A"
+          description        = "DC0${idx + 1} resolves its own A record in ${lower(var.ad_realm)}"
+        }
+      }
+    ]...) : {},
 
     # With the unifi backend there are no Pi-hole LXCs to monitor —
     # module "dns-main" is gated to count = 0 in terraform/main.tf.

@@ -694,14 +694,57 @@ at it while the script itself sits in `/tmp`. **No credentials anywhere:**
 with Disable Auth set, `server.js` auto-logs-in on connect and emits
 `autoLogin`, so there is no credential variable and no Vault secret to rotate.
 
-| Monitor | URL | Created when |
-|---|---|---|
-| Vault | `<vault_address>/v1/sys/health?uninitcode=200&sealedcode=200&standbyok=true` | always |
-| Nomad | `<nomad_address>/v1/status/leader` | always |
-| Traefik | `http://<traefik VIP or nomad01>:8081/ping` | `deploy_traefik` |
-| Vault via Traefik | `https://vault.<dns_postfix>/v1/sys/health?uninitcode=200&sealedcode=200&standbyok=true` | `deploy_traefik` |
-| Authentik | `http://<nomad01>:9000/-/health/live/` | `deploy_authentik` |
-| Pi-hole | `http://<DNS VIP or dns-01>/admin/` | `dns_backends` contains `pihole` |
+| Monitor | Type | Target | Created when |
+|---|---|---|---|
+| Vault | http | `<vault_address>/v1/sys/health?uninitcode=200&sealedcode=200&standbyok=true` | always |
+| Nomad | http | `<nomad_address>/v1/status/leader` | always |
+| Nomad `<node>` | http | `http://<node ip>:4646/v1/agent/health` | always, one per `nomad_node_ips` |
+| Docs | http | `https://docs.<dns_postfix>/` | always (`nomad_job.docs` has no count) |
+| Traefik | http | `http://<traefik VIP or nomad01>:8081/ping` | `deploy_traefik` |
+| Traefik `<node>` | http | `http://<node ip>:8081/ping` | `deploy_traefik`, one per node |
+| Vault via Traefik | http | `https://vault.<dns_postfix>/v1/sys/health?uninitcode=200&sealedcode=200&standbyok=true` | `deploy_traefik` |
+| Authentik | http | `http://<nomad01>:9000/-/health/live/` | `deploy_authentik` |
+| Forgejo | http | `https://git.<dns_postfix>/` | `deploy_forgejo` |
+| Netbox | http | `https://netbox.<dns_postfix>/login/` | `deploy_netbox` |
+| Pulse | http | `https://pulse.<dns_postfix>/` | `deploy_pulse` |
+| SAMADCON | http | `https://samadcon.<dns_postfix>/` (302 is healthy) | `deploy_samadcon` |
+| Kasm | http | `https://kasm.<dns_postfix>/api/__healthcheck` | `kasm_ip != ""` |
+| Samba DC0N LDAPS | port | `<dc ip>:636` | `deploy_samba_ad`, one per DC |
+| Samba DC0N DNS | dns | `dc0N.<ad_realm>` resolved against `<dc ip>` | `deploy_samba_ad`, one per DC |
+| Pi-hole | http | `http://<DNS VIP or dns-01>/admin/` | `dns_backends` contains `pihole` |
+
+**Three monitor types, not one.** The script sends `type` from the entry and
+defaults it to `http`. `port` is a bare TCP connect (`hostname` + `port`, url
+ignored) and `dns` resolves `hostname` against `dns_resolve_server`. The AD
+DCs need both because they serve no HTTP at all.
+
+**Per-node monitors are not redundant with the cluster-level ones.** They
+answer a different question, and each catches a failure the other cannot see:
+
+- `Nomad` checks `var.nomad_address` (one fixed node) for an elected leader,
+  so it says whether the cluster has quorum. `Nomad <node>` checks each
+  agent. Without the per-node set, nomad01 dying reads as DOWN even though
+  the cluster re-elects and carries on, and nomad02 or nomad03 dying reads as
+  nothing at all.
+- `Traefik` follows the keepalived VIP, so it only ever checks whichever node
+  holds it. A Traefik that has died on a backup node does not move the VIP
+  (it is already elsewhere) and stays invisible until the VIP fails over onto
+  it and everything breaks at once. `Traefik <node>` is what sees that.
+
+**The application tier is checked through Traefik by hostname**, not at
+`node:port`. These are `service` jobs Nomad may reschedule, so a hardcoded
+node address would report DOWN on every allocation move; the hostname follows
+the service and also exercises the router, the wildcard cert and DNS. The
+tradeoff is that a failure does not say which layer broke, which is exactly
+what the per-node Traefik monitors disambiguate.
+
+Endpoint choices that are not the obvious one, and why: Netbox uses `/login/`
+because `/` redirects and `/api/status/` answers 403 without a token; Kasm
+uses its own `/api/__healthcheck`; SAMADCON accepts `300-399` because the
+`authentik@file` middleware answers an unauthenticated GET with a 302 to
+Authentik (still discriminating, since a dead allocation is deregistered from
+Traefik entirely, but it does not prove SAMADCON can reach the DCs, which is
+what the LDAPS monitors cover).
 
 `uninitcode=200&sealedcode=200&standbyok=true` is load-bearing on both Vault
 monitors. Vault answers 501/503 while uninitialized or sealed, which it
