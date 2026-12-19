@@ -262,6 +262,7 @@ resource "null_resource" "authentik_apps" {
       PROXY_PKS="$PROXY_PKS,$UKUMA_PK"
       %{endif}
 
+
       %{if var.deploy_samadcon}
       echo '[+] SAMADCON...'
       # SAMADCON ships its own brand mark (homarr-labs/dashboard-icons has none).

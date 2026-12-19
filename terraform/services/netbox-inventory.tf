@@ -33,6 +33,7 @@ resource "null_resource" "netbox_inventory" {
     nomad_job.authentik,
     nomad_job.samba_ad,
     nomad_job.uptime_kuma,
+    nomad_job.samadcon,
     nomad_job.tailscale,
   ]
 

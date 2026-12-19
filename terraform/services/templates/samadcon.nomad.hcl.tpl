@@ -1,9 +1,9 @@
 # SAMADCON - Samba AD console with a group policy editor
 #
 # Replaces LDAP Account Manager. The difference that matters is the auth
-# model: LAM binds as one shared service account whose password sits in
-# Vault, so every change in AD is made by "lam-admin" and the audit trail
-# cannot tell two operators apart. SAMADCON takes the administrator's own
+# model: LAM bound as one shared service account whose password sat in
+# Vault, so every change in AD was made by that one account and the audit
+# trail could not tell two operators apart. SAMADCON takes the administrator's own
 # credentials at sign-in, gets a Kerberos TGT, keeps it in tmpfs for that
 # session only, and acts as that person. It also edits GPOs (ADMX ->
 # Registry.pol, GptTmpl.inf, Preferences), which LAM cannot do at all.

@@ -34,6 +34,14 @@ job "uptime-kuma" {
         # the image — no external DB sidecar required. Data layout under
         # /app/data differs from 1.x (MariaDB files vs SQLite kuma.db),
         # so a first-time start against an empty directory is expected.
+        #
+        # PIN AN EXACT 2.x VERSION. Do NOT use :latest — it still points at
+        # the 1.x line (last pushed 2026-09-16, while 2.5.13 shipped
+        # 2026-12-01), so it is a downgrade that cannot read this volume's
+        # MariaDB files. :2 floats and would move the version under a
+        # redeploy with no diff to review. 2.x schema upgrades run forward on
+        # first start and are NOT reversible, so snapshot the NAS dataset
+        # before changing this line.
         image        = "louislam/uptime-kuma:2.5.13"
         network_mode = "host"
       }

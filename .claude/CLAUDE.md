@@ -76,7 +76,7 @@ one rule, free to drift.
 ### Optional Services
 ```
  3) Kasm Workspaces               - Remote desktop platform
- 4) Samba AD + SAMADCON console   - Active Directory + Samba AD console (GPO editor)
+ 4) Samba AD + SAMADCON           - Active Directory + web console (users, groups, GPOs)
  5) Uptime Kuma                   - Service health monitoring
  6) Netbox                        - Inventory management (DCIM/IPAM)
  8) Tailscale subnet routers      - Reach lab IPs from the tailnet
@@ -192,7 +192,9 @@ Rendered by `nomad_job` resources in `terraform/services/nomad-jobs.tf`:
 - **authentik.nomad.hcl.tpl** — Authentik identity provider (SSO, OIDC, SAML, LDAP)
 - **authentik-ldap-outpost.nomad.hcl.tpl** — Authentik LDAP outpost (Kasm credential passthrough)
 - **samba-ad.nomad.hcl.tpl** — Samba AD Domain Controllers (DC01 on nomad01, DC02 on nomad02)
-- **samadcon.nomad.hcl.tpl** — Samba AD Console (GPO editor; per-admin Kerberos sign-in; replaces LAM)
+- **samadcon.nomad.hcl.tpl** — Samba AD console: users, groups, GPO editor. Replaced LAM
+  2026-12-17. Per-admin Kerberos, no service account, so no Vault role. The only
+  job here on Nomad bridge networking (the image hardcodes 8000/8080/8443).
 - **uptime-kuma.nomad.hcl.tpl** — Uptime Kuma service health monitoring (port 3001)
 - **netbox.nomad.hcl.tpl** — Netbox DCIM/IPAM (postgres + redis + server + worker + housekeeping)
 - **docs.nomad.hcl.tpl** — MkDocs documentation site
@@ -649,28 +651,192 @@ nomad job restart tailscale
 - Node not registering: Verify auth key hasn't expired, check `docker logs`
 
 ### Uptime Kuma Configuration
-- **Docker Image**: `louislam/uptime-kuma:2` (embedded MariaDB —
+- **Docker Image**: `louislam/uptime-kuma:2.5.13` (embedded MariaDB —
   `UPTIME_KUMA_ENABLE_EMBEDDED_MARIADB=1` is baked in; no external DB
-  sidecar required)
+  sidecar required). **Pin an exact 2.x version.** `:latest` still points at
+  the 1.x line (last pushed 2026-09-16, where 2.5.13 shipped 2026-12-01), so
+  it is a downgrade that cannot read this volume's MariaDB files, and `:2`
+  floats so the version moves under a redeploy with no diff to review.
+  2.x schema upgrades run forward on first start and are **not** reversible,
+  so snapshot the NAS dataset before bumping:
+  `POST /api/v2.0/pool/snapshot {"dataset":"<pool>/<root>/uptime-kuma","name":"..."}`
+  (the endpoint is `pool/snapshot`; `zfs/snapshot` is a 404 on TrueNAS 25.x).
 - **Port**: 3001 (HTTP)
 - **Storage**: `/srv/gluster/nomad-data/uptime-kuma` (MariaDB data files
   in 2.x; not compatible with 1.x SQLite `kuma.db`)
 - **DNS**: `status.<dns_postfix>` via Traefik
-- **First-time setup** (manual, UI only — Uptime Kuma does not expose
-  env-var-based admin provisioning):
-  1. Browse to `https://status.<dns_postfix>/`, create the first admin.
-  2. Configure monitors.
-  3. **If you want to disable auth** (typical in-cluster use): Settings
-     → Security → Disable Auth. Persists across restarts because the
-     gluster volume is mounted reliably by the mount-race fix.
+- **Auth**: local auth is turned OFF (Settings → Security → Disable Auth)
+  because Authentik's `forward_single` proxy provider fronts it — see the
+  `uptime-kuma` application in `terraform/services/authentik-apps.tf`.
 
-**Suggested Monitors:**
-- Vault: `http://nomad01:8200/v1/sys/health?uninitcode=200&sealedcode=200`
-- Authentik: `http://nomad01:9000/-/health/live/`
-- Traefik: `http://nomad01:8081/ping`
-- Nomad: `http://nomad01:4646/v1/status/leader`
-- Pi-hole: `http://dns-01:80/admin/`
-- Vault PKI: `https://vault.<dns_postfix>/v1/sys/health` (use -k for self-signed)
+**Monitors are declarative.** `terraform/services/uptime-kuma-monitors.tf`
+defines them in a `locals` map and reconciles them with a `null_resource`
+gated on `var.deploy_uptime_kuma`, which SSHes to nomad01 and runs
+`templates/uptime-kuma-monitors.sh.tpl` — the same shape as
+`pulse-config.tf` and `netbox-inventory.tf`. Every URL is derived from
+`var.vault_address`, `var.nomad_address`, `var.dns_postfix` and the
+`local.traefik_ip` / `local.dns_target_ip` / `local.nomad01_ip` helpers, so
+nothing site-specific lives in the repo.
+
+**Why a script and not a Terraform provider.** Two independent reasons:
+
+1. **Uptime Kuma has no write API over HTTP.** At 2.2.1 the whole of
+   `server/routers/api-router.js` is `/api/entry-page` plus six read-only
+   `/api/badge/*` routes. `add`, `editMonitor`, `getMonitorList` and
+   `deleteMonitor` are all **Socket.io** events in `server/server.js`. There
+   is no REST endpoint to curl.
+2. **The community provider cannot be gated.** `breml/uptimekuma` dials
+   Uptime Kuma while Terraform *configures* it, and Terraform configures a
+   provider whenever a resource of its type appears in the configuration even
+   when every instance is gated to zero. Declaring it would make Layer 2
+   unplannable whenever Uptime Kuma is absent, which is the default. This is
+   the same failure mode `providers.tf` already records for
+   `e-breuninger/netbox`.
+
+The script therefore talks Socket.io, using the `socket.io-client` that ships
+in the image's own production `node_modules` (it is a `dependencies` entry, so
+`npm ci --omit=dev` keeps it). The release image has `WORKDIR /app` and no
+`USER`, so it runs as root; `NODE_PATH=/app/node_modules` points `require()`
+at it while the script itself sits in `/tmp`. **No credentials anywhere:**
+with Disable Auth set, `server.js` auto-logs-in on connect and emits
+`autoLogin`, so there is no credential variable and no Vault secret to rotate.
+
+| Monitor | Type | Target | Created when |
+|---|---|---|---|
+| Vault | http | `<vault_address>/v1/sys/health?uninitcode=200&sealedcode=200&standbyok=true` | always |
+| Nomad | http | `<nomad_address>/v1/status/leader` | always |
+| Nomad `<node>` | http | `http://<node ip>:4646/v1/agent/health` | always, one per `nomad_node_ips` |
+| Docs | http | `https://docs.<dns_postfix>/` | always (`nomad_job.docs` has no count) |
+| Traefik | http | `http://<traefik VIP or nomad01>:8081/ping` | `deploy_traefik` |
+| Traefik `<node>` | http | `http://<node ip>:8081/ping` | `deploy_traefik`, one per node |
+| Vault via Traefik | http | `https://vault.<dns_postfix>/v1/sys/health?uninitcode=200&sealedcode=200&standbyok=true` | `deploy_traefik` |
+| Authentik | http | `http://<nomad01>:9000/-/health/live/` | `deploy_authentik` |
+| Forgejo | http | `https://git.<dns_postfix>/` | `deploy_forgejo` |
+| Netbox | http | `https://netbox.<dns_postfix>/login/` | `deploy_netbox` |
+| Pulse | http | `https://pulse.<dns_postfix>/` | `deploy_pulse` |
+| SAMADCON | http | `https://samadcon.<dns_postfix>/` (302 is healthy) | `deploy_samadcon` |
+| Kasm | http | `https://kasm.<dns_postfix>/api/__healthcheck` | `kasm_ip != ""` |
+| Samba DC0N LDAPS | port | `<dc ip>:636` | `deploy_samba_ad`, one per DC |
+| Samba DC0N DNS | dns | `dc0N.<ad_realm>` resolved against `<dc ip>` | `deploy_samba_ad`, one per DC |
+| Forgejo runner | json-query | `<nomad_address>/v1/job/forgejo-runner/summary`, `$sum(Summary.*.Running) >= 1` | `deploy_forgejo_runner` |
+| Pi-hole | http | `http://<DNS VIP or dns-01>/admin/` | `dns_backends` contains `pihole` |
+
+**Four monitor types, not one.** The script sends `type` from the entry and
+defaults it to `http`. `port` is a bare TCP connect (`hostname` + `port`, url
+ignored), `dns` resolves `hostname` against `dns_resolve_server`, and
+`json-query` fetches a URL and asserts on the body. The AD DCs need the first
+two because they serve no HTTP at all; the runner needs the third.
+
+`json-query` takes `json_path`, `json_path_operator` and `expected_value`.
+**`jsonPath` is a JSONATA expression, not JSONPath**, despite the field name,
+and it must reduce to a single primitive: a query returning a sequence is
+rejected server-side, so aggregate with `$sum()` or `$count()`. The operators
+`server/util-server.js` accepts are `>` `>=` `<` `<=` `!=` `==` `contains`.
+
+**The Forgejo runner is monitored through Nomad, not Forgejo.** act_runner
+publishes no HTTP at all (`forgejo-runner generate-config` on 13.1.0 exposes
+only cache ports) and the job carries no `service{}` stanza on purpose. The
+authoritative "can it take jobs" answer is Forgejo's
+`GET /api/v1/admin/actions/runners`, whose `status` field reports online, but
+that endpoint is admin-authenticated (401 otherwise) and using it would put
+the first credential into Uptime Kuma's database, to be stored and rotated
+there. The Nomad job summary needs none and catches what actually breaks: the
+allocation dying, dind failing to start, and a missing or expired
+registration token (`run.sh` exits 1, the task fails, `Running` drops to 0).
+It does not catch a runner that is up while Forgejo considers it offline. The
+query is `$sum(Summary.*.Running)` rather than `Summary.runner.Running` so
+renaming the task group cannot silently break it.
+
+**Per-node monitors are not redundant with the cluster-level ones.** They
+answer a different question, and each catches a failure the other cannot see:
+
+- `Nomad` checks `var.nomad_address` (one fixed node) for an elected leader,
+  so it says whether the cluster has quorum. `Nomad <node>` checks each
+  agent. Without the per-node set, nomad01 dying reads as DOWN even though
+  the cluster re-elects and carries on, and nomad02 or nomad03 dying reads as
+  nothing at all.
+- `Traefik` follows the keepalived VIP, so it only ever checks whichever node
+  holds it. A Traefik that has died on a backup node does not move the VIP
+  (it is already elsewhere) and stays invisible until the VIP fails over onto
+  it and everything breaks at once. `Traefik <node>` is what sees that.
+
+**The application tier is checked through Traefik by hostname**, not at
+`node:port`. These are `service` jobs Nomad may reschedule, so a hardcoded
+node address would report DOWN on every allocation move; the hostname follows
+the service and also exercises the router, the wildcard cert and DNS. The
+tradeoff is that a failure does not say which layer broke, which is exactly
+what the per-node Traefik monitors disambiguate.
+
+Endpoint choices that are not the obvious one, and why: Netbox uses `/login/`
+because `/` redirects and `/api/status/` answers 403 without a token; Kasm
+uses its own `/api/__healthcheck`; SAMADCON accepts `300-399` because the
+`authentik@file` middleware answers an unauthenticated GET with a 302 to
+Authentik (still discriminating, since a dead allocation is deregistered from
+Traefik entirely, but it does not prove SAMADCON can reach the DCs, which is
+what the LDAPS monitors cover).
+
+`uninitcode=200&sealedcode=200&standbyok=true` is load-bearing on both Vault
+monitors. Vault answers 501/503 while uninitialized or sealed, which it
+legitimately is during the two-phase TLS bootstrap and after every restart
+pending unseal, and **429 on any Raft standby**. Vault runs HA Raft and
+`vault_address` names one fixed node, so leadership moving off that node is
+normal: without `standbyok` the monitor reads DOWN on a healthy cluster.
+Confirmed 2026-12-18, when `vault_address` answered 429 with
+`"standby":true` and the leader sat on another Nomad node. The Pi-hole monitor also
+accepts `300-399`, because v6 bounces `/admin/` to the login page.
+
+**Idempotency is create-if-absent, matched on monitor name** — the same
+`create_or_get` shape as `authentik-apps.tf`. Re-running never duplicates, and
+a monitor an operator has since tuned in the UI is left alone. The flip side:
+changing a URL in the `locals` map does **not** rewrite an existing monitor.
+Delete it in the UI (or rename it in the map) to have it recreated.
+
+**Bootstrap sequencing.** Nothing here can create the first admin account, and
+an unconfigured Uptime Kuma accepts no commands, so the order is:
+
+1. set `deploy_uptime_kuma = true` and apply Layer 2 — brings up the Nomad job
+2. browse `https://status.<dns_postfix>/` and **pick the database** in the
+   setup wizard. 2.x lands on `/setup-database` and sits there logging
+   "Waiting for user action...", and **socket.io does not start until this is
+   answered**, so the reconciler cannot even reach a `setup` state: it reports
+   the socket as unreachable. `UPTIME_KUMA_ENABLE_EMBEDDED_MARIADB=1` is baked
+   into the image and makes embedded MariaDB available, but does NOT answer the
+   wizard. Found 2026-12-18 on an instance that had been running, and
+   monitoring nothing, since 2026-12-11.
+3. create the first admin (manual: Uptime Kuma exposes no provisioning API)
+4. Settings → Security → Disable Auth (manual, same reason)
+5. apply Layer 2 again — the monitors are created on this pass
+
+A fresh deploy reaches step 1 with nothing to talk to, and the gating copes at
+two levels. `count = var.deploy_uptime_kuma ? 1 : 0` keeps the whole
+`null_resource` — SSH connection, rendered script and all — out of the plan
+until the operator opts in, so Layer 2 plans exactly as it does without this
+file. Once enabled, the script itself exits **0 with a message** on every
+state that is not ready rather than failing the apply: container not running,
+socket unreachable (which is also what the setup-database wizard looks like),
+`setup` (no admin yet), or `loginRequired` (auth still on). A real failure still fails loudly — a rejected `add` exits 1 and `set -e`
+in the `remote-exec` propagates it. The per-service gates (`deploy_traefik`,
+`deploy_authentik`, `dns_backends`) keep monitors from being created for
+services this site does not run.
+
+**Version sensitivity:** the Socket.io event names and the `add` payload were
+read from the source (`server/server.js`, `src/pages/EditMonitor.vue`'s
+`monitorDefaults`) and are not a stable public API. `server.js`
+`JSON.stringify`s `accepted_statuscodes`, `conditions`,
+`kafkaProducerBrokers`, `kafkaProducerSaslOptions` and `rabbitmqNodes`
+unconditionally, so the script sends the full default payload — omitting one
+stores the string `"undefined"`. Re-check against the source when bumping the
+image, with:
+
+```bash
+CID=$(docker ps -q --filter name=uptime-kuma | head -1)
+docker exec $CID sh -c 'grep -oE "JSON.stringify\(monitor\.[a-zA-Z]+" /app/server/server.js | sort -u'
+docker exec $CID sh -c 'grep -cE "emit\(\"autoLogin\"" /app/server/server.js'
+```
+
+Re-verified on 2.5.13 (2026-12-18): the same five stringified fields, and
+`autoLogin` plus the `add` / `deleteMonitor` / `getMonitorList` events all
+unchanged, so the contract held across 2.2.1 -> 2.5.13.
 
 ### Backups
 

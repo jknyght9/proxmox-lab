@@ -1,17 +1,4 @@
-# =============================================================================
-# Service Directories — created before Nomad jobs deploy
-# Replaces: mkdir calls scattered across deploy scripts
-#
-# Post-gluster-decommission this only handles:
-#   - Samba DCs (local-disk per Nomad VM, not migrated to CSI/NFS)
-#
-# All other services either get their state from the cluster_state NAS
-# (Phase 0 created the datasets + shares) or from Vault PKI / Nomad
-# template stanzas at runtime. The old gluster mkdir was a no-op for
-# everything except Samba after Phase 2 landed; this file now reflects
-# that.
-# =============================================================================
-
+# ======================================================================
 # Samba DC uses local storage on each node — never on shared storage
 # (POSIX-ACL semantics, AD replication handles redundancy). One mkdir
 # per DC's host VM.
