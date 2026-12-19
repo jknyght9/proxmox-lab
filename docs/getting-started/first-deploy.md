@@ -96,7 +96,7 @@ Layer 2 (`terraform/services/`) applies:
 
 1. **Vault PKI**: Two-tier CA — `pki/` root (10-year TTL) and `pki_int/` intermediate (5-year TTL)
 2. **Vault JWT auth**: `jwt-nomad` auth backend trusting Nomad's JWKS endpoint
-3. **Vault policies**: Per-service policies (authentik, samba-ad, backup, lam, netbox, tailscale)
+3. **Vault policies**: Per-service policies (authentik, samba-ad, backup, netbox, tailscale)
 4. **Vault KV secrets**: Generated passwords for all services stored at `secret/<service>`
 5. **Service directories**: GlusterFS subdirectories for each service
 6. **Traefik TLS cert**: Wildcard `*.<dns-suffix>` cert issued from `pki_int`, written to GlusterFS

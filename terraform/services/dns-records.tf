@@ -25,11 +25,10 @@ locals {
     # Nomad services via Traefik
     [
       "${local.traefik_ip} vault vault.${var.dns_postfix}",
-      "${local.traefik_ip} auth auth.${var.dns_postfix}",
+      "${local.traefik_ip} ${var.authentik_subdomain} ${var.authentik_subdomain}.${var.dns_postfix}",
       "${local.traefik_ip} traefik traefik.${var.dns_postfix}",
       "${local.traefik_ip} nomad nomad.${var.dns_postfix}",
       "${local.traefik_ip} pihole pihole.${var.dns_postfix}",
-      "${local.traefik_ip} lam lam.${var.dns_postfix}",
       "${local.traefik_ip} netbox netbox.${var.dns_postfix}",
       "${local.traefik_ip} docs docs.${var.dns_postfix}",
       "${local.traefik_ip} ca ca.${var.dns_postfix}",

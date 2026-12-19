@@ -133,7 +133,7 @@ EOH
       driver = "docker"
 
       config {
-        image        = "netboxcommunity/netbox:v4.5.8"
+        image        = "netboxcommunity/netbox:v4.7.7"
         network_mode = "host"
         volumes = [
           "local/nginx-unit.json:/etc/unit/nginx-unit.json:ro",
@@ -351,7 +351,7 @@ SSOCFG
       driver = "docker"
 
       config {
-        image        = "netboxcommunity/netbox:v4.5.8"
+        image        = "netboxcommunity/netbox:v4.7.7"
         network_mode = "host"
         entrypoint   = ["/usr/bin/bash", "-c"]
         args         = ["echo 'Waiting for Netbox server...'; while ! curl -sf http://127.0.0.1:8080/login/ >/dev/null 2>&1; do sleep 5; done; echo 'Server ready, starting worker'; /opt/netbox/venv/bin/python /opt/netbox/netbox/manage.py rqworker"]
@@ -394,7 +394,7 @@ EOH
       driver = "docker"
 
       config {
-        image        = "netboxcommunity/netbox:v4.5.8"
+        image        = "netboxcommunity/netbox:v4.7.7"
         network_mode = "host"
         entrypoint   = ["/usr/bin/bash", "-c"]
         args         = ["echo 'Waiting for Netbox server...'; while ! curl -sf http://127.0.0.1:8080/login/ >/dev/null 2>&1; do sleep 5; done; echo 'Server ready, starting housekeeping'; while true; do /opt/netbox/venv/bin/python /opt/netbox/netbox/manage.py housekeeping; sleep 3600; done"]

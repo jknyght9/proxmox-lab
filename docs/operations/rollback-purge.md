@@ -10,7 +10,7 @@ Destroys all service configuration while keeping the infrastructure (VMs, LXC co
 
 ### What is destroyed
 
-- All Layer 2 Nomad jobs: Traefik, Authentik, Samba AD, Uptime Kuma, LAM, Netbox, backup, Tailscale
+- All Layer 2 Nomad jobs: Traefik, Authentik, Samba AD, Uptime Kuma, SAMADCON, Netbox, backup, Tailscale
 - Vault PKI (root CA, intermediate CA)
 - Vault JWT auth backend and all roles
 - Vault policies
@@ -141,7 +141,7 @@ If automated rollback fails (e.g., Nomad is unreachable), use these manual comma
 
 ```bash
 ssh labadmin@nomad01 <<'EOF'
-for job in traefik authentik samba-ad uptime-kuma lam netbox backup tailscale; do
+for job in traefik authentik samba-ad uptime-kuma samadcon netbox backup tailscale; do
   nomad job stop -purge $job 2>/dev/null || true
 done
 EOF

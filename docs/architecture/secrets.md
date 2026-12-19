@@ -18,7 +18,7 @@ All secrets are stored in the `secret/` KV v2 mount:
 | `secret/ssh-keys` | `labadmin`, `labadmin_pub`, `enterprise`, `enterprise_pub` | SSH key reference |
 | `secret/authentik` | `secret_key`, `postgres_password`, `admin_password`, `admin_email`, `api_token` | Authentik job |
 | `secret/samba-ad` | `admin_password` | Samba AD provisioning |
-| `secret/samba-ad/service-accounts` | `domain_join_password`, `domain_join_dn`, `authentik_sync_password`, `authentik_sync_dn`, `lam_bind_password`, `lam_bind_dn` | Service account passwords |
+| `secret/samba-ad/service-accounts` | `domain_join_password`, `domain_join_dn`, `authentik_sync_password`, `authentik_sync_dn`, `kasm_bind_password`, `kasm_bind_dn` | Service account passwords |
 | `secret/netbox` | `secret_key`, `postgres_password`, `admin_password`, `admin_email`, `api_token` | Netbox job |
 | `secret/unifi` | `address`, `api_key`, `site` | Netbox UniFi sync |
 | `secret/nas/<name>` | `type`, `address`, `api_key`, `admin_user`, `admin_password` | NAS domain join |
@@ -91,7 +91,6 @@ Each service has its own JWT role with a policy that limits access to its own se
 | `authentik` | `authentik` | `authentik` | `secret/data/authentik` |
 | `samba-ad` | `samba-ad` | `samba-ad` | `secret/data/samba-ad`, `secret/data/config/*` |
 | `backup` | `backup` | `backup` | `secret/data/backup` |
-| `lam` | `lam` | `lam` | `secret/data/samba-ad/service-accounts`, `secret/data/config/*` |
 | `netbox` | `netbox` | `netbox` | `secret/data/netbox`, `secret/data/unifi` |
 | `tailscale` | `tailscale` | `tailscale` | `secret/data/tailscale` |
 

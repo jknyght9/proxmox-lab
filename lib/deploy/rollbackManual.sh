@@ -95,7 +95,7 @@ EOF
     return 0
   fi
 
-  local LAYER2_JOBS="traefik authentik samba-ad uptime-kuma lam netbox docs backup tailscale"
+  local LAYER2_JOBS="traefik authentik samba-ad uptime-kuma samadcon netbox docs backup tailscale"
   for job in $LAYER2_JOBS; do
     if ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 \
       -i "$ADMIN_KEY_PATH" "labadmin@${NOMAD01_IP}" \

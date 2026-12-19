@@ -8,7 +8,7 @@ their domain credentials. The credentials pass through to VM sessions
 
 - Samba AD deployed (option 4)
 - Kasm deployed (option 3)
-- At least one AD user created (via LAM or samba-tool)
+- At least one AD user created (via SAMADCON or samba-tool)
 
 ## Architecture
 

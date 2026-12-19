@@ -25,12 +25,6 @@ resource "vault_policy" "samba_ad" {
 
 # Removed: vault_policy.backup. See nomad-jobs.tf for context.
 
-resource "vault_policy" "lam" {
-  count  = var.deploy_lam ? 1 : 0
-  name   = "lam"
-  policy = file("${path.module}/../../nomad/vault-policies/lam.hcl")
-}
-
 resource "vault_policy" "tailscale" {
   count  = var.deploy_tailscale ? 1 : 0
   name   = "tailscale"

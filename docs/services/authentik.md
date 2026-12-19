@@ -329,11 +329,11 @@ set the names). The AD groups themselves are created with Samba AD in
 
 | Tier | Applications | Who gets in |
 |------|--------------|-------------|
-| **Admin-only** | Pi-hole, Traefik, Nomad, Vault, LAM, UniFi DNS, UniFi | Lab-Admins |
+| **Admin-only** | Pi-hole, Traefik, Nomad, Vault, SAMADCON, UniFi DNS, UniFi | Lab-Admins |
 | **Admin + user** | Netbox, Pulse, Forgejo, Kaneo, Kasm | Lab-Admins **and** Lab-Users |
 
 Enforcement depends on the provider type: **proxy/forward-auth** (Pi-hole, Traefik,
-Nomad, LAM) and **OIDC** (Vault, Netbox, UniFi DNS, Pulse, Forgejo, Kaneo) are truly
+Nomad, SAMADCON) and **OIDC** (Vault, Netbox, UniFi DNS, Pulse, Forgejo, Kaneo) are truly
 gated; **launcher-only tiles** (Kasm, UniFi, Documentation, M365) only gate tile
 visibility.
 

@@ -57,7 +57,7 @@ WORKGROUP=$(echo "$AD_REALM_LOWER" | cut -d. -f1 | tr '[:lower:]' '[:upper:]')
 
 # Only provision profiles for members of the opt-in profile group — keeps
 # service/built-in accounts (Administrator, *-sync, *-bind, domain-join-svc)
-# out. Membership is managed in LAM/samba-tool; the group is auto-created by
+# out. Membership is managed in SAMADCON/samba-tool; the group is auto-created by
 # samba-ad-groups.tf. Direct membership only (no nested-group chain).
 echo "[+] Querying Samba AD for members of '${profile_group}' (LDAPS $LDAP_HOST)"
 # Capture ldapsearch output and its exit status separately so we can tell a

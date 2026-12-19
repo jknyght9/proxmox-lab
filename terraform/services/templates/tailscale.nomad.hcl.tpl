@@ -54,7 +54,7 @@ job "tailscale" {
       driver = "docker"
 
       config {
-        image        = "tailscale/tailscale:v1.104.2"
+        image        = "tailscale/tailscale:v1.106.6"
         network_mode = "host"
         privileged   = true
 

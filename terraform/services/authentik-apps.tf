@@ -7,7 +7,7 @@
 #
 # Access control (codified as Authentik group PolicyBindings — see the gate_app
 # helper + the gating loop near the end of this script):
-# - Admin-only (var.sso_admin_groups): Pi-hole, Traefik, Nomad, Vault, LAM,
+# - Admin-only (var.sso_admin_groups): Pi-hole, Traefik, Nomad, Vault, SAMADCON,
 #   UniFi DNS, UniFi
 # - Admin + user (var.sso_admin_groups + var.sso_user_groups): Netbox, Pulse,
 #   Forgejo, Kaneo, Kasm, Documentation, Uptime Kuma, Microsoft 365 tiles.
@@ -29,10 +29,9 @@ resource "null_resource" "authentik_apps" {
   triggers = {
     dns_postfix      = var.dns_postfix
     deploy_uptime    = var.deploy_uptime_kuma
-    deploy_lam       = var.deploy_lam
     deploy_samadcon  = var.deploy_samadcon
     deploy_netbox    = var.deploy_netbox
-    deploy_unifi_dns = var.deploy_unifi_dns
+    dns_backends     = join(",", var.dns_backends)
     deploy_pulse     = var.deploy_pulse
     deploy_forgejo   = var.deploy_forgejo
     deploy_kaneo     = var.deploy_kaneo
@@ -222,22 +221,27 @@ resource "null_resource" "authentik_apps" {
       # Collect proxy provider PKs for embedded outpost assignment
       PROXY_PKS=""
 
+      # Pi-hole tile only when Pi-hole is the selected DNS backend (dns_backends
+      # is the single source of truth — pihole XOR unifi, never both). Appends to
+      # PROXY_PKS; the array builder drops the leading empty field.
+      %{if contains(var.dns_backends, "pihole")}
       PIHOLE_PK=$(create_or_get "providers/proxy" "name" "Pi-hole" \
         "{\"name\":\"Pi-hole\",\"authorization_flow\":\"$AUTHZ_FLOW\",\"invalidation_flow\":\"$INVAL_FLOW\",\"mode\":\"forward_single\",\"external_host\":\"https://pihole.${var.dns_postfix}\"}")
       create_or_get "core/applications" "slug" "pihole" \
-        "{\"name\":\"Pi-hole\",\"slug\":\"pihole\",\"provider\":$PIHOLE_PK,\"group\":\"Admin\",\"meta_launch_url\":\"https://pihole.${var.dns_postfix}/admin/\",\"open_in_new_tab\":true,\"meta_icon\":\"$ICON/svg/pi-hole.svg\",\"policy_engine_mode\":\"any\"}" > /dev/null
-      PROXY_PKS="$PIHOLE_PK"
+        "{\"name\":\"Pi-hole\",\"slug\":\"pihole\",\"provider\":$PIHOLE_PK,\"group\":\"Infrastructure\",\"meta_launch_url\":\"https://pihole.${var.dns_postfix}/admin/\",\"open_in_new_tab\":true,\"meta_icon\":\"$ICON/svg/pi-hole.svg\",\"policy_engine_mode\":\"any\"}" > /dev/null
+      PROXY_PKS="$PROXY_PKS,$PIHOLE_PK"
+      %{endif}
 
       TRAEFIK_PK=$(create_or_get "providers/proxy" "name" "Traefik" \
         "{\"name\":\"Traefik\",\"authorization_flow\":\"$AUTHZ_FLOW\",\"invalidation_flow\":\"$INVAL_FLOW\",\"mode\":\"forward_single\",\"external_host\":\"https://traefik.${var.dns_postfix}\"}")
       create_or_get "core/applications" "slug" "traefik" \
-        "{\"name\":\"Traefik\",\"slug\":\"traefik\",\"provider\":$TRAEFIK_PK,\"group\":\"Admin\",\"meta_launch_url\":\"https://traefik.${var.dns_postfix}/\",\"open_in_new_tab\":true,\"meta_icon\":\"$ICON/svg/traefik-proxy.svg\",\"policy_engine_mode\":\"any\"}" > /dev/null
+        "{\"name\":\"Traefik\",\"slug\":\"traefik\",\"provider\":$TRAEFIK_PK,\"group\":\"Infrastructure\",\"meta_launch_url\":\"https://traefik.${var.dns_postfix}/\",\"open_in_new_tab\":true,\"meta_icon\":\"$ICON/svg/traefik-proxy.svg\",\"policy_engine_mode\":\"any\"}" > /dev/null
       PROXY_PKS="$PROXY_PKS,$TRAEFIK_PK"
 
       NOMAD_PK=$(create_or_get "providers/proxy" "name" "Nomad" \
         "{\"name\":\"Nomad\",\"authorization_flow\":\"$AUTHZ_FLOW\",\"invalidation_flow\":\"$INVAL_FLOW\",\"mode\":\"forward_single\",\"external_host\":\"https://nomad.${var.dns_postfix}\"}")
       create_or_get "core/applications" "slug" "nomad" \
-        "{\"name\":\"Nomad\",\"slug\":\"nomad\",\"provider\":$NOMAD_PK,\"group\":\"Admin\",\"meta_launch_url\":\"https://nomad.${var.dns_postfix}/ui/\",\"open_in_new_tab\":true,\"meta_icon\":\"$ICON/svg/hashicorp-nomad.svg\",\"policy_engine_mode\":\"any\"}" > /dev/null
+        "{\"name\":\"Nomad\",\"slug\":\"nomad\",\"provider\":$NOMAD_PK,\"group\":\"Infrastructure\",\"meta_launch_url\":\"https://nomad.${var.dns_postfix}/ui/\",\"open_in_new_tab\":true,\"meta_icon\":\"$ICON/svg/hashicorp-nomad.svg\",\"policy_engine_mode\":\"any\"}" > /dev/null
       PROXY_PKS="$PROXY_PKS,$NOMAD_PK"
 
       # --- Vault OIDC ---
@@ -247,32 +251,29 @@ resource "null_resource" "authentik_apps" {
       VAULT_PK=$(create_or_get "providers/oauth2" "name" "Vault" \
         "{\"name\":\"Vault\",\"authorization_flow\":\"$AUTHZ_FLOW\",\"invalidation_flow\":\"$INVAL_FLOW\",\"client_type\":\"confidential\",\"client_id\":\"vault\",\"signing_key\":\"$CERT_PK\",\"redirect_uris\":[{\"matching_mode\":\"strict\",\"url\":\"https://vault.${var.dns_postfix}/ui/vault/auth/oidc/oidc/callback\"},{\"matching_mode\":\"strict\",\"url\":\"https://vault.${var.dns_postfix}/v1/auth/oidc/oidc/callback\"}]}")
       create_or_get "core/applications" "slug" "vault" \
-        "{\"name\":\"Vault\",\"slug\":\"vault\",\"provider\":$VAULT_PK,\"group\":\"Admin\",\"meta_launch_url\":\"https://vault.${var.dns_postfix}/ui/\",\"open_in_new_tab\":true,\"meta_icon\":\"$ICON/svg/hashicorp-vault.svg\",\"policy_engine_mode\":\"any\"}" > /dev/null
+        "{\"name\":\"Vault\",\"slug\":\"vault\",\"provider\":$VAULT_PK,\"group\":\"Infrastructure\",\"meta_launch_url\":\"https://vault.${var.dns_postfix}/ui/\",\"open_in_new_tab\":true,\"meta_icon\":\"$ICON/svg/hashicorp-vault.svg\",\"policy_engine_mode\":\"any\"}" > /dev/null
 
       %{if var.deploy_uptime_kuma}
       echo '[+] Uptime Kuma...'
       UKUMA_PK=$(create_or_get "providers/proxy" "name" "Uptime Kuma" \
         "{\"name\":\"Uptime Kuma\",\"authorization_flow\":\"$AUTHZ_FLOW\",\"invalidation_flow\":\"$INVAL_FLOW\",\"mode\":\"forward_single\",\"external_host\":\"https://status.${var.dns_postfix}\"}")
       create_or_get "core/applications" "slug" "uptime-kuma" \
-        "{\"name\":\"Uptime Kuma\",\"slug\":\"uptime-kuma\",\"provider\":$UKUMA_PK,\"group\":\"Admin\",\"meta_launch_url\":\"https://status.${var.dns_postfix}/\",\"open_in_new_tab\":true,\"meta_icon\":\"$ICON/svg/uptime-kuma.svg\",\"policy_engine_mode\":\"any\"}" > /dev/null
+        "{\"name\":\"Uptime Kuma\",\"slug\":\"uptime-kuma\",\"provider\":$UKUMA_PK,\"group\":\"Infrastructure\",\"meta_launch_url\":\"https://status.${var.dns_postfix}/\",\"open_in_new_tab\":true,\"meta_icon\":\"$ICON/svg/uptime-kuma.svg\",\"policy_engine_mode\":\"any\"}" > /dev/null
       PROXY_PKS="$PROXY_PKS,$UKUMA_PK"
-      %{endif}
-
-      %{if var.deploy_lam}
-      echo '[+] LAM...'
-      LAM_PK=$(create_or_get "providers/proxy" "name" "LDAP Account Manager" \
-        "{\"name\":\"LDAP Account Manager\",\"authorization_flow\":\"$AUTHZ_FLOW\",\"invalidation_flow\":\"$INVAL_FLOW\",\"mode\":\"forward_single\",\"external_host\":\"https://lam.${var.dns_postfix}\"}")
-      create_or_get "core/applications" "slug" "lam" \
-        "{\"name\":\"LDAP Account Manager\",\"slug\":\"lam\",\"provider\":$LAM_PK,\"group\":\"Admin\",\"meta_launch_url\":\"https://lam.${var.dns_postfix}/\",\"open_in_new_tab\":true,\"meta_icon\":\"https://raw.githubusercontent.com/homarr-labs/dashboard-icons/main/png/ldap-account-manager.png\",\"policy_engine_mode\":\"any\"}" > /dev/null
-      PROXY_PKS="$PROXY_PKS,$LAM_PK"
       %{endif}
 
       %{if var.deploy_samadcon}
       echo '[+] SAMADCON...'
+      # SAMADCON ships its own brand mark (homarr-labs/dashboard-icons has none).
+      SAMADCON_ICON="https://raw.githubusercontent.com/onlinecrash24/SAMADCON/refs/heads/main/docs/brand/samadcon-mark-transparent.svg"
       SAMADCON_PK=$(create_or_get "providers/proxy" "name" "SAMADCON" \
         "{\"name\":\"SAMADCON\",\"authorization_flow\":\"$AUTHZ_FLOW\",\"invalidation_flow\":\"$INVAL_FLOW\",\"mode\":\"forward_single\",\"external_host\":\"https://samadcon.${var.dns_postfix}\"}")
       create_or_get "core/applications" "slug" "samadcon" \
-        "{\"name\":\"Samba AD Console\",\"slug\":\"samadcon\",\"provider\":$SAMADCON_PK,\"group\":\"Admin\",\"meta_launch_url\":\"https://samadcon.${var.dns_postfix}/\",\"open_in_new_tab\":true,\"meta_icon\":\"$ICON/svg/samba.svg\",\"policy_engine_mode\":\"any\"}" > /dev/null
+        "{\"name\":\"Samba AD Console\",\"slug\":\"samadcon\",\"provider\":$SAMADCON_PK,\"group\":\"Infrastructure\",\"meta_launch_url\":\"https://samadcon.${var.dns_postfix}/\",\"open_in_new_tab\":true,\"meta_icon\":\"$SAMADCON_ICON\",\"policy_engine_mode\":\"any\"}" > /dev/null
+      # create_or_get only sets the icon on creation — PATCH so an existing app
+      # (e.g. one created with the old samba.svg) converges to the brand mark.
+      curl -sk -X PATCH -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+        "$API/core/applications/samadcon/" -d "{\"meta_icon\":\"$SAMADCON_ICON\"}" > /dev/null
       PROXY_PKS="$PROXY_PKS,$SAMADCON_PK"
       %{endif}
 
@@ -282,7 +283,7 @@ resource "null_resource" "authentik_apps" {
       NETBOX_PK=$(create_or_get "providers/oauth2" "name" "Netbox OIDC" \
         "{\"name\":\"Netbox OIDC\",\"authorization_flow\":\"$AUTHZ_FLOW\",\"invalidation_flow\":\"$INVAL_FLOW\",\"client_type\":\"confidential\",\"client_id\":\"netbox\",\"signing_key\":\"$CERT_PK\",\"redirect_uris\":[{\"matching_mode\":\"strict\",\"url\":\"https://netbox.${var.dns_postfix}/oauth/complete/oidc/\"}]}")
       create_or_get "core/applications" "slug" "netbox" \
-        "{\"name\":\"Netbox\",\"slug\":\"netbox\",\"provider\":$NETBOX_PK,\"group\":\"Admin\",\"meta_launch_url\":\"https://netbox.${var.dns_postfix}/\",\"open_in_new_tab\":true,\"meta_icon\":\"$ICON/svg/netbox.svg\",\"policy_engine_mode\":\"any\"}" > /dev/null
+        "{\"name\":\"Netbox\",\"slug\":\"netbox\",\"provider\":$NETBOX_PK,\"group\":\"Infrastructure\",\"meta_launch_url\":\"https://netbox.${var.dns_postfix}/\",\"open_in_new_tab\":true,\"meta_icon\":\"$ICON/svg/netbox.svg\",\"policy_engine_mode\":\"any\"}" > /dev/null
 
       # Store OIDC credentials in separate Vault path (not managed by Terraform).
       # Filter by the provider name we created on line 132 ("Netbox OIDC"),
@@ -292,21 +293,21 @@ resource "null_resource" "authentik_apps" {
       if [ -n "$NETBOX_OIDC_SECRET" ]; then
         curl -sk -X POST -H "X-Vault-Token: ${var.vault_token}" -H "Content-Type: application/json" \
           "${var.vault_address}/v1/secret/data/netbox-oidc" \
-          -d "{\"data\":{\"oidc_client_id\":\"netbox\",\"oidc_client_secret\":\"$NETBOX_OIDC_SECRET\",\"oidc_endpoint\":\"https://auth.${var.dns_postfix}/application/o/netbox/\"}}" > /dev/null
+          -d "{\"data\":{\"oidc_client_id\":\"netbox\",\"oidc_client_secret\":\"$NETBOX_OIDC_SECRET\",\"oidc_endpoint\":\"https://${var.authentik_subdomain}.${var.dns_postfix}/application/o/netbox/\"}}" > /dev/null
         echo "    OIDC credentials stored at secret/netbox-oidc"
       else
         echo "    [!] Netbox OIDC client_secret not found — SSO will fail until secret/netbox-oidc is populated"
       fi
       %{endif}
 
-      %{if var.deploy_unifi_dns}
+      %{if contains(var.dns_backends, "unifi")}
       echo '[+] unifi-dns OIDC provider...'
       # unifi-dns uses native OIDC (authlib code flow) — create OAuth2 provider.
       # Callback path is /api/auth/callback (backend/app/auth.py).
       UNIFIDNS_PK=$(create_or_get "providers/oauth2" "name" "unifi-dns OIDC" \
         "{\"name\":\"unifi-dns OIDC\",\"authorization_flow\":\"$AUTHZ_FLOW\",\"invalidation_flow\":\"$INVAL_FLOW\",\"client_type\":\"confidential\",\"client_id\":\"unifi-dns\",\"signing_key\":\"$CERT_PK\",\"redirect_uris\":[{\"matching_mode\":\"strict\",\"url\":\"https://unifi-dns.${var.dns_postfix}/api/auth/callback\"}]}")
       create_or_get "core/applications" "slug" "unifi-dns" \
-        "{\"name\":\"UniFi DNS\",\"slug\":\"unifi-dns\",\"provider\":$UNIFIDNS_PK,\"group\":\"Admin\",\"meta_launch_url\":\"https://unifi-dns.${var.dns_postfix}/\",\"open_in_new_tab\":true,\"meta_icon\":\"$ICON/svg/unifi.svg\",\"policy_engine_mode\":\"any\"}" > /dev/null
+        "{\"name\":\"UniFi DNS\",\"slug\":\"unifi-dns\",\"provider\":$UNIFIDNS_PK,\"group\":\"Infrastructure\",\"meta_launch_url\":\"https://unifi-dns.${var.dns_postfix}/\",\"open_in_new_tab\":true,\"meta_icon\":\"$ICON/svg/unifi.svg\",\"policy_engine_mode\":\"any\"}" > /dev/null
 
       # Store OIDC credentials in the placeholder Vault path (not managed by Terraform).
       # OIDC_ISSUER for the app = oidc_endpoint; authlib appends /.well-known/openid-configuration.
@@ -315,7 +316,7 @@ resource "null_resource" "authentik_apps" {
       if [ -n "$UNIFIDNS_OIDC_SECRET" ]; then
         curl -sk -X POST -H "X-Vault-Token: ${var.vault_token}" -H "Content-Type: application/json" \
           "${var.vault_address}/v1/secret/data/unifi-dns-oidc" \
-          -d "{\"data\":{\"oidc_client_id\":\"unifi-dns\",\"oidc_client_secret\":\"$UNIFIDNS_OIDC_SECRET\",\"oidc_endpoint\":\"https://auth.${var.dns_postfix}/application/o/unifi-dns/\"}}" > /dev/null
+          -d "{\"data\":{\"oidc_client_id\":\"unifi-dns\",\"oidc_client_secret\":\"$UNIFIDNS_OIDC_SECRET\",\"oidc_endpoint\":\"https://${var.authentik_subdomain}.${var.dns_postfix}/application/o/unifi-dns/\"}}" > /dev/null
         echo "    OIDC credentials stored at secret/unifi-dns-oidc"
       else
         echo "    [!] unifi-dns OIDC client_secret not found — SSO will fail until secret/unifi-dns-oidc is populated"
@@ -333,7 +334,7 @@ resource "null_resource" "authentik_apps" {
       PULSE_PK=$(create_or_get "providers/oauth2" "name" "pulse OIDC" \
         "{\"name\":\"pulse OIDC\",\"authorization_flow\":\"$AUTHZ_FLOW\",\"invalidation_flow\":\"$INVAL_FLOW\",\"client_type\":\"confidential\",\"client_id\":\"pulse\",\"signing_key\":\"$CERT_PK\",\"redirect_uris\":[{\"matching_mode\":\"regex\",\"url\":\"https?://pulse.${var.dns_postfix}/api/oidc/.*callback\"}]}")
       create_or_get "core/applications" "slug" "pulse" \
-        "{\"name\":\"Pulse\",\"slug\":\"pulse\",\"provider\":$PULSE_PK,\"group\":\"Admin\",\"meta_launch_url\":\"https://pulse.${var.dns_postfix}/\",\"open_in_new_tab\":true,\"meta_icon\":\"$ICON/svg/pulse.svg\",\"policy_engine_mode\":\"any\"}" > /dev/null
+        "{\"name\":\"Pulse\",\"slug\":\"pulse\",\"provider\":$PULSE_PK,\"group\":\"Infrastructure\",\"meta_launch_url\":\"https://pulse.${var.dns_postfix}/\",\"open_in_new_tab\":true,\"meta_icon\":\"$ICON/svg/pulse.svg\",\"policy_engine_mode\":\"any\"}" > /dev/null
 
       # OIDC_ISSUER for Pulse = oidc_endpoint; Pulse appends /.well-known/openid-configuration.
       PULSE_OIDC_SECRET=$(curl -sk -H "Authorization: Bearer $TOKEN" \
@@ -341,7 +342,7 @@ resource "null_resource" "authentik_apps" {
       if [ -n "$PULSE_OIDC_SECRET" ]; then
         curl -sk -X POST -H "X-Vault-Token: ${var.vault_token}" -H "Content-Type: application/json" \
           "${var.vault_address}/v1/secret/data/pulse-oidc" \
-          -d "{\"data\":{\"oidc_client_id\":\"pulse\",\"oidc_client_secret\":\"$PULSE_OIDC_SECRET\",\"oidc_endpoint\":\"https://auth.${var.dns_postfix}/application/o/pulse/\"}}" > /dev/null
+          -d "{\"data\":{\"oidc_client_id\":\"pulse\",\"oidc_client_secret\":\"$PULSE_OIDC_SECRET\",\"oidc_endpoint\":\"https://${var.authentik_subdomain}.${var.dns_postfix}/application/o/pulse/\"}}" > /dev/null
         echo "    OIDC credentials stored at secret/pulse-oidc"
       else
         echo "    [!] pulse OIDC client_secret not found — SSO will fail until secret/pulse-oidc is populated"
@@ -357,7 +358,7 @@ resource "null_resource" "authentik_apps" {
       FORGEJO_PK=$(create_or_get "providers/oauth2" "name" "forgejo OIDC" \
         "{\"name\":\"forgejo OIDC\",\"authorization_flow\":\"$AUTHZ_FLOW\",\"invalidation_flow\":\"$INVAL_FLOW\",\"client_type\":\"confidential\",\"client_id\":\"forgejo\",\"signing_key\":\"$CERT_PK\",\"redirect_uris\":[{\"matching_mode\":\"strict\",\"url\":\"https://git.${var.dns_postfix}/user/oauth2/authentik/callback\"}]}")
       create_or_get "core/applications" "slug" "forgejo" \
-        "{\"name\":\"Forgejo\",\"slug\":\"forgejo\",\"provider\":$FORGEJO_PK,\"group\":\"Admin\",\"meta_launch_url\":\"https://git.${var.dns_postfix}/\",\"open_in_new_tab\":true,\"meta_icon\":\"$ICON/svg/forgejo.svg\",\"policy_engine_mode\":\"any\"}" > /dev/null
+        "{\"name\":\"Forgejo\",\"slug\":\"forgejo\",\"provider\":$FORGEJO_PK,\"group\":\"Lab\",\"meta_launch_url\":\"https://git.${var.dns_postfix}/\",\"open_in_new_tab\":true,\"meta_icon\":\"$ICON/svg/forgejo.svg\",\"policy_engine_mode\":\"any\"}" > /dev/null
 
       # Store OIDC credentials in the placeholder Vault path (not managed by
       # Terraform). Filter by the provider name created above ("forgejo OIDC").
@@ -366,7 +367,7 @@ resource "null_resource" "authentik_apps" {
       if [ -n "$FORGEJO_OIDC_SECRET" ]; then
         curl -sk -X POST -H "X-Vault-Token: ${var.vault_token}" -H "Content-Type: application/json" \
           "${var.vault_address}/v1/secret/data/forgejo-oidc" \
-          -d "{\"data\":{\"oidc_client_id\":\"forgejo\",\"oidc_client_secret\":\"$FORGEJO_OIDC_SECRET\",\"oidc_endpoint\":\"https://auth.${var.dns_postfix}/application/o/forgejo/\"}}" > /dev/null
+          -d "{\"data\":{\"oidc_client_id\":\"forgejo\",\"oidc_client_secret\":\"$FORGEJO_OIDC_SECRET\",\"oidc_endpoint\":\"https://${var.authentik_subdomain}.${var.dns_postfix}/application/o/forgejo/\"}}" > /dev/null
         echo "    OIDC credentials stored at secret/forgejo-oidc"
       else
         echo "    [!] Forgejo OIDC client_secret not found — SSO will fail until secret/forgejo-oidc is populated"
@@ -385,7 +386,7 @@ resource "null_resource" "authentik_apps" {
       KANEO_PK=$(create_or_get "providers/oauth2" "name" "kaneo OIDC" \
         "{\"name\":\"kaneo OIDC\",\"authorization_flow\":\"$AUTHZ_FLOW\",\"invalidation_flow\":\"$INVAL_FLOW\",\"client_type\":\"confidential\",\"client_id\":\"kaneo\",\"signing_key\":\"$CERT_PK\",\"redirect_uris\":[{\"matching_mode\":\"strict\",\"url\":\"https://tasks.${var.dns_postfix}/api/auth/oauth2/callback/custom\"}]}")
       create_or_get "core/applications" "slug" "kaneo" \
-        "{\"name\":\"Kaneo\",\"slug\":\"kaneo\",\"provider\":$KANEO_PK,\"group\":\"Admin\",\"meta_launch_url\":\"https://tasks.${var.dns_postfix}/\",\"open_in_new_tab\":true,\"meta_icon\":\"$KANEO_ICON\",\"policy_engine_mode\":\"any\"}" > /dev/null
+        "{\"name\":\"Kaneo\",\"slug\":\"kaneo\",\"provider\":$KANEO_PK,\"group\":\"Lab\",\"meta_launch_url\":\"https://tasks.${var.dns_postfix}/\",\"open_in_new_tab\":true,\"meta_icon\":\"$KANEO_ICON\",\"policy_engine_mode\":\"any\"}" > /dev/null
       # create_or_get only creates when absent, so ensure the icon is set on an
       # app that already exists (idempotent PATCH by slug).
       curl -sk -X PATCH -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
@@ -398,7 +399,7 @@ resource "null_resource" "authentik_apps" {
       if [ -n "$KANEO_OIDC_SECRET" ]; then
         curl -sk -X POST -H "X-Vault-Token: ${var.vault_token}" -H "Content-Type: application/json" \
           "${var.vault_address}/v1/secret/data/kaneo-oidc" \
-          -d "{\"data\":{\"oidc_client_id\":\"kaneo\",\"oidc_client_secret\":\"$KANEO_OIDC_SECRET\",\"oidc_endpoint\":\"https://auth.${var.dns_postfix}/application/o/kaneo/\"}}" > /dev/null
+          -d "{\"data\":{\"oidc_client_id\":\"kaneo\",\"oidc_client_secret\":\"$KANEO_OIDC_SECRET\",\"oidc_endpoint\":\"https://${var.authentik_subdomain}.${var.dns_postfix}/application/o/kaneo/\"}}" > /dev/null
         echo "    OIDC credentials stored at secret/kaneo-oidc"
       else
         echo "    [!] Kaneo OIDC client_secret not found — SSO will fail until secret/kaneo-oidc is populated"
@@ -420,7 +421,7 @@ resource "null_resource" "authentik_apps" {
       # dashboard bookmark whose visibility the gating loop restricts to admins.
       echo '[+] UniFi...'
       create_or_get "core/applications" "slug" "unifi" \
-        "{\"name\":\"UniFi\",\"slug\":\"unifi\",\"group\":\"Admin\",\"meta_launch_url\":\"https://unifi.ui.com/\",\"open_in_new_tab\":true,\"meta_icon\":\"$ICON/svg/unifi.svg\",\"policy_engine_mode\":\"any\"}" > /dev/null
+        "{\"name\":\"UniFi\",\"slug\":\"unifi\",\"group\":\"Infrastructure\",\"meta_launch_url\":\"https://unifi.ui.com/\",\"open_in_new_tab\":true,\"meta_icon\":\"$ICON/svg/unifi.svg\",\"policy_engine_mode\":\"any\"}" > /dev/null
 
       # --- Microsoft 365 launcher tiles (no provider — auth is UTSA Entra, not
       #     authentik; these are just bookmarks on the user dashboard) ---
@@ -555,7 +556,7 @@ resource "null_resource" "authentik_apps" {
         # Store secret in Vault KV
         curl -sk -X POST -H "X-Vault-Token: ${var.vault_token}" -H "Content-Type: application/json" \
           "${var.vault_address}/v1/secret/data/vault-oidc" \
-          -d "{\"data\":{\"client_id\":\"vault\",\"client_secret\":\"$VAULT_OIDC_SECRET\",\"discovery_url\":\"https://auth.${var.dns_postfix}/application/o/vault/\"}}" > /dev/null
+          -d "{\"data\":{\"client_id\":\"vault\",\"client_secret\":\"$VAULT_OIDC_SECRET\",\"discovery_url\":\"https://${var.authentik_subdomain}.${var.dns_postfix}/application/o/vault/\"}}" > /dev/null
 
         # Enable OIDC auth backend (idempotent — ignores if already enabled)
         curl -sk -X POST -H "X-Vault-Token: ${var.vault_token}" \
@@ -577,7 +578,7 @@ resource "null_resource" "authentik_apps" {
         # which vault.nomad.hcl.tpl builds as the host's public roots PLUS the
         # lab root CA, so discovery works under ACME and internal PKI alike.
         OIDC_PAYLOAD=$(jq -n \
-          --arg url "https://auth.${var.dns_postfix}/application/o/vault/" \
+          --arg url "https://${var.authentik_subdomain}.${var.dns_postfix}/application/o/vault/" \
           --arg id "vault" \
           --arg secret "$VAULT_OIDC_SECRET" \
           '{oidc_discovery_url: $url, oidc_client_id: $id, oidc_client_secret: $secret, default_role: "default"}')
@@ -638,7 +639,7 @@ resource "null_resource" "authentik_apps" {
       # Membership first: gating an app the local superuser cannot match locks
       # akadmin out of its own dashboard.
       join_group akadmin ${join(" ", var.sso_admin_groups)}
-      for app in pihole traefik nomad vault lam samadcon unifi-dns unifi; do
+      for app in pihole traefik nomad vault samadcon unifi-dns unifi; do
         gate_app "$app" ${join(" ", var.sso_admin_groups)}
       done
       for app in netbox pulse forgejo kaneo kasm docs uptime-kuma teams outlook m365 sharepoint; do

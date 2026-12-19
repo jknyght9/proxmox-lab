@@ -44,7 +44,8 @@ resource "nomad_job" "authentik" {
   ]
 
   jobspec = templatefile("${path.module}/templates/authentik.nomad.hcl.tpl", {
-    dns_postfix = var.dns_postfix
+    dns_postfix         = var.dns_postfix
+    authentik_subdomain = var.authentik_subdomain
     # Gates the CA-bundle override — see the template.
     acme_enabled = local.acme_active
   })
@@ -97,27 +98,6 @@ resource "nomad_job" "uptime_kuma" {
   detach = false
 }
 
-resource "nomad_job" "lam" {
-  count = var.deploy_lam ? 1 : 0
-  depends_on = [
-    vault_policy.lam,
-    vault_jwt_auth_backend_role.lam,
-    vault_kv_secret_v2.cluster_config,
-    null_resource.nomad_vault_config,
-    null_resource.lam_bootstrap,
-    vault_kv_secret_v2.lam,
-    vault_kv_secret_v2.samba_ad_accounts,
-    nomad_csi_volume_registration.lam_config,
-    nomad_csi_volume_registration.lam_profile,
-    nomad_csi_volume_registration.lam_session,
-  ]
-
-  jobspec = templatefile("${path.module}/templates/lam.nomad.hcl.tpl", {
-    dns_postfix = var.dns_postfix
-  })
-  detach = false
-}
-
 # SAMADCON - the Samba AD console that replaces LAM.
 #
 # No vault_policy / vault_jwt_auth_backend_role in depends_on, and no vault
@@ -134,14 +114,15 @@ resource "nomad_job" "samadcon" {
   jobspec = templatefile("${path.module}/templates/samadcon.nomad.hcl.tpl", {
     dns_postfix    = var.dns_postfix
     samadcon_image = var.samadcon_image
-    ad_realm_upper = upper(var.ad_realm)
-    ad_realm_lower = lower(var.ad_realm)
+    ad_realm_upper = upper(local.samadcon_realm_effective)
+    ad_realm_lower = lower(local.samadcon_realm_effective)
 
     # The DCs it talks to, and the resolvers it uses. IPs rather than names:
     # the docs allow either and the DC's own name is read from its rootDSE,
     # so this works even before a replica's host record has replicated.
-    dc_hosts    = join(",", local.samadcon_dc_hosts)
-    dns_servers = join(", ", [for ip in local.samadcon_dc_hosts : "\"${ip}\""])
+    # _effective honours the parallel-run override (var.samadcon_dc_hosts).
+    dc_hosts    = join(",", local.samadcon_dc_hosts_effective)
+    dns_servers = join(", ", [for ip in local.samadcon_dc_hosts_effective : "\"${ip}\""])
 
     # Every Nomad node, because Traefik is a system job and any of them may
     # be the hop in front, plus the CNI bridge gateway, which is the source
@@ -228,7 +209,8 @@ resource "nomad_job" "kaneo" {
   ]
 
   jobspec = templatefile("${path.module}/templates/kaneo.nomad.hcl.tpl", {
-    dns_postfix = var.dns_postfix
+    dns_postfix         = var.dns_postfix
+    authentik_subdomain = var.authentik_subdomain
   })
   detach = false
 

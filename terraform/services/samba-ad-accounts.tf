@@ -30,15 +30,6 @@ resource "random_password" "authentik_sync" {
   lifecycle { prevent_destroy = true }
 }
 
-resource "random_password" "lam_bind" {
-  count            = var.deploy_samba_ad ? 1 : 0
-  length           = 24
-  special          = true
-  override_special = "!@#%^&*"
-  keepers          = { service = "lam-bind" }
-  lifecycle { prevent_destroy = true }
-}
-
 resource "random_password" "kasm_bind" {
   count            = var.deploy_samba_ad ? 1 : 0
   length           = 24
@@ -59,8 +50,6 @@ resource "vault_kv_secret_v2" "samba_ad_accounts" {
     domain_join_dn          = "CN=domain-join-svc,CN=Users,${local.ad_base_dn}"
     authentik_sync_password = random_password.authentik_sync[0].result
     authentik_sync_dn       = "CN=authentik-sync,CN=Users,${local.ad_base_dn}"
-    lam_bind_password       = random_password.lam_bind[0].result
-    lam_bind_dn             = "CN=lam-admin,CN=Users,${local.ad_base_dn}"
     kasm_bind_password      = random_password.kasm_bind[0].result
     kasm_bind_dn            = "CN=kasm-bind,CN=Users,${local.ad_base_dn}"
   })
@@ -77,7 +66,6 @@ resource "null_resource" "ad_service_accounts" {
     ad_realm          = var.ad_realm
     domain_join_pw    = random_password.domain_join[0].result
     authentik_sync_pw = random_password.authentik_sync[0].result
-    lam_bind_pw       = random_password.lam_bind[0].result
     kasm_bind_pw      = random_password.kasm_bind[0].result
   }
 
@@ -153,19 +141,6 @@ resource "null_resource" "ad_service_accounts" {
         docker exec $CONTAINER samba-tool user setpassword authentik-sync --newpassword='${random_password.authentik_sync[0].result}'
       fi
 
-      # Create lam-admin account
-      echo '[+] Creating lam-admin account...'
-      if ! docker exec $CONTAINER samba-tool user show lam-admin 2>/dev/null; then
-        docker exec $CONTAINER samba-tool user create lam-admin '${random_password.lam_bind[0].result}' \
-          --given-name="LAM" --surname="Admin" \
-          --description="LDAP Account Manager bind account" \
-          --use-username-as-cn
-        docker exec $CONTAINER samba-tool user setexpiry lam-admin --noexpiry
-      else
-        echo '    Account already exists, updating password...'
-        docker exec $CONTAINER samba-tool user setpassword lam-admin --newpassword='${random_password.lam_bind[0].result}'
-      fi
-
       # Create kasm-bind account
       echo '[+] Creating kasm-bind account...'
       if ! docker exec $CONTAINER samba-tool user show kasm-bind 2>/dev/null; then
@@ -186,15 +161,9 @@ resource "null_resource" "ad_service_accounts" {
         --sddl="(A;CI;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;$(docker exec $CONTAINER samba-tool user show domain-join-svc --attributes=objectSid 2>/dev/null | grep objectSid | awk '{print $2}'))" \
         2>/dev/null || echo '    Permission delegation may need manual setup'
 
-      # Add lam-admin to Account Operators for user management
-      echo '[+] Adding lam-admin to Account Operators...'
-      docker exec $CONTAINER samba-tool group addmembers "Account Operators" lam-admin 2>/dev/null || \
-        echo '    lam-admin may already be a member'
-
       echo '[+] Service accounts configured successfully'
       echo '    - domain-join-svc: domain join operations'
       echo '    - authentik-sync: LDAP read for Authentik'
-      echo '    - lam-admin: User/group management via LAM'
       echo '    - kasm-bind: LDAP read for Kasm Workspaces'
       EOT
     ]

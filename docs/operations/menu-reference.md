@@ -46,11 +46,11 @@ Equivalent to:
 docker compose run terraform apply -auto-approve -var "deploy_kasm=true"
 ```
 
-#### 4) Samba AD + LDAP Account Manager
+#### 4) Samba AD + SAMADCON console
 
-Deploys Samba AD domain controllers and the LDAP Account Manager web UI. Sets up service accounts and Pi-hole DNS forwarding for the AD realm.
+Deploys Samba AD domain controllers and the SAMADCON web console — a Samba AD manager with a group-policy editor, where each administrator signs in with their own AD credentials (no shared service account). Sets up service accounts and Pi-hole DNS forwarding for the AD realm.
 
-Uses `enableService samba_ad` and `enableService lam`.
+Uses `enableService samba_ad` and `enableService samadcon`.
 
 #### 5) Uptime Kuma (monitoring)
 
