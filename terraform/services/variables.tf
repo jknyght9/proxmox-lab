@@ -577,3 +577,17 @@ variable "traefik_acme_credentials" {
   description = "Provider credentials as Traefik env vars, e.g. { CF_DNS_API_TOKEN = \"...\" }. Stored in Vault, injected at runtime."
   default     = {}
 }
+
+variable "traefik_acme_credentials_in_vault" {
+  type        = bool
+  default     = false
+  description = <<-EOT
+    Read DNS-01 provider credentials from an operator-placed Vault secret at
+    secret/traefik-acme — the path Traefik's policy already grants — instead of
+    passing them inline via traefik_acme_credentials. Pre-populate that secret
+    with the env vars Traefik's provider needs, e.g. field CF_DNS_API_TOKEN for
+    cloudflare, so the token lives only in Vault: never in tfvars, Terraform
+    state, or the jobspec. Mutually exclusive with a non-empty
+    traefik_acme_credentials.
+  EOT
+}

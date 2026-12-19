@@ -391,6 +391,10 @@ traefik_acme_dns_resolvers = "$(yq -r '.traefik_acme.dns_resolvers // "1.1.1.1:5
 traefik_acme_credentials = {
 $(yq -r '.traefik_acme.credentials // {} | to_entries | .[] | "  " + .key + " = \"" + (.value // "") + "\""' "${SCRIPT_DIR}/bootstrap.yml" 2>/dev/null || true)
 }
+# Alternative to the inline map above: set this true after placing the same
+# credentials at Vault's secret/traefik-acme by hand, so the token lives only
+# in Vault (never in this file or TF state).
+traefik_acme_credentials_in_vault = $(yq -r '.traefik_acme.credentials_in_vault // false' "${SCRIPT_DIR}/bootstrap.yml" 2>/dev/null || echo false)
 
 # Netbox periodic inventory sync (from bootstrap.yml — defaults to every 6h)
 netbox_sync_cron     = "$(yq -r '.netbox_sync_cron // "0 */6 * * *"' "${SCRIPT_DIR}/bootstrap.yml" 2>/dev/null || echo "0 */6 * * *")"
