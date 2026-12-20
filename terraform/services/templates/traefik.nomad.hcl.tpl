@@ -252,6 +252,22 @@ http:
         - authentik
       tls: {}
 
+    # Interim vault.${dns_postfix} / ca.${dns_postfix} UI route. The Vault
+    # Layer-1 job still tags itself on the OLD domain, and moving it requires a
+    # phased raft migration (leader_tls_servername flips with dns_postfix, but
+    # the listener cert's SAN must carry both the old and new names through the
+    # transition or inter-node raft TLS breaks and the cluster loses quorum) —
+    # a maintenance-window change, not a live redeploy. Until then, front the
+    # Vault backends from the file provider so the UI is reachable on the new
+    # domain with NO Vault restart. No authentik middleware: Vault owns its own
+    # auth. Remove this once the Vault job is redeployed with ${dns_postfix} tags.
+    vault-cifr:
+      rule: "Host(`vault.${dns_postfix}`) || Host(`ca.${dns_postfix}`)"
+      entryPoints:
+        - websecure
+      service: vault-cifr
+      tls: {}
+
   services:
     nomad:
       loadBalancer:
@@ -269,6 +285,13 @@ http:
       loadBalancer:
         servers:
           - url: "http://${nomad01_ip}:8081"
+
+    vault-cifr:
+      loadBalancer:
+        servers:
+%{ for ip in nomad_ips ~}
+          - url: "https://${ip}:8200"
+%{ endfor ~}
 EOH
         destination = "local/config/authentik.yml"
         perms       = "0644"
