@@ -19,6 +19,7 @@ terraform/lxc-step-ca/step-ca/
 terraform/vm-kasm/rendered/
 terraform/vm-nomad/rendered/
 terraform/vm-builder/rendered/
+terraform/vm-pbs/rendered/
 **/.config
 **/archive
 **/dev
