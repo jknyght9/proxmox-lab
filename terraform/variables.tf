@@ -158,6 +158,8 @@ variable "kasm_vm_configs" {
     ip             = string
     cores          = number
     memory         = number
+    sockets        = optional(number, 1)
+    cpu_type       = optional(string, "qemu64")
     disk_size      = string
     vm_state       = string
     target_node    = string
@@ -227,6 +229,29 @@ variable "vault_address" {
   type        = string
   description = "Vault API address (e.g., https://10.1.50.114:8200)"
   default     = ""
+}
+
+# Whether the Vault job renders a TLS listener.
+#
+# This is deliberately NOT derived from vault_address being non-empty, which is
+# what it used to be (local.vault_configured). That conflated "Vault exists" with
+# "Vault has a listener cert", and the two are separated by a whole deploy phase:
+# the cert is issued and pushed to /var/lib/vault-tls by LAYER 2
+# (services/tls-certificates.tf), while the listener is rendered by LAYER 1. A
+# leftover vault.auto.tfvars from a previous run therefore made Phase 2 render a
+# TLS listener before any cert existed.
+#
+# It is also not derived from vault_address's SCHEME, which would deadlock: the
+# address cannot become https until Vault serves https, and Vault will not serve
+# https until it is told to.
+#
+# So the flip is explicit. setup.sh passes -var vault_tls_enabled=true on the
+# "Enabling Vault TLS" apply, once the cert is on disk, and then persists it to
+# vault.auto.tfvars alongside the https address so every later apply agrees.
+variable "vault_tls_enabled" {
+  type        = bool
+  description = "Render Vault's TLS listener. Set true only after Layer 2 has pushed the listener cert to /var/lib/vault-tls."
+  default     = false
 }
 
 variable "vault_token" {
@@ -408,5 +433,34 @@ variable "pbs_ha_group_nodes" {
 variable "pbs_template_node" {
   type        = string
   description = "PVE node that holds the Debian base template to clone for PBS. Empty = use proxmox_target_node."
+  default     = ""
+}
+
+# =============================================================================
+# DNS backend — one knob for "what gets deployed" and "where records go"
+#
+# "pihole" (default) deploys the Pi-hole LXCs and writes records to them.
+# "unifi" deploys neither: records are reconciled against the UniFi controller
+# by Layer 2, and nothing in Layer 1 needs to exist for DNS.
+#
+# Layer 2 derives dns_backends and deploy_unifi_dns from the same value, and
+# setup.sh's _labResolverTarget() uses it to decide what the hosts resolve
+# against, so the three can no longer disagree.
+# =============================================================================
+
+variable "dns_backend" {
+  type        = string
+  description = "Where the lab's DNS records live: \"pihole\" (deploys the DNS LXCs) or \"unifi\" (controller, no LXCs)."
+  default     = "pihole"
+
+  validation {
+    condition     = contains(["pihole", "unifi"], var.dns_backend)
+    error_message = "dns_backend must be \"pihole\" or \"unifi\"."
+  }
+}
+
+variable "network_cidr" {
+  type        = string
+  description = "Guest network CIDR, e.g. 10.1.50.0/24. Supplies the prefix length that LXC/VM addresses are built with."
   default     = ""
 }

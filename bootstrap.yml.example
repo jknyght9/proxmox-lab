@@ -49,8 +49,16 @@ dns_suffix: "mylab.lan"        # Domain suffix for all services
 # UniFi writer is scoped — it tracks what it created and prunes only that, so
 # manual controller records survive.
 #
-# The Pi-hole LXCs are deployed either way; with "unifi" they are simply not the
-# record target.
+# It is a single knob — it decides WHAT GETS DEPLOYED as well as where records
+# go, so the two can no longer disagree:
+#
+#   pihole  -> deploys the DNS LXCs (910-912), writes records to them, and points
+#              the hosts at the Pi-hole VIP / dns-01
+#   unifi   -> deploys NO DNS LXCs, deploys the unifi-dns reconciler job instead,
+#              writes records to the controller, and points the hosts at
+#              network.dns (else network.gateway)
+#
+# "unifi" requires unifi_address + unifi_api_key below.
 # dns_backend: "pihole"
 
 # Storage configuration:
@@ -98,6 +106,51 @@ dns_suffix: "mylab.lan"        # Domain suffix for all services
 # ha_traefik_vip: "192.168.1.100/24" # Virtual IP for Traefik/services failover
 # ha_traefik_vrrp_router_id: 53
 # ha_traefik_vrrp_password: "traefik-ha"
+
+# =============================================================================
+# Nomad cluster VM sizing (optional)
+# =============================================================================
+# Applies to all three Nomad VMs (905-907). Omit both to keep the defaults
+# below. These used to be hardcoded, so a resize done in the Proxmox UI was
+# reverted the next time option 1 regenerated terraform.tfvars.
+#
+# Raise `memory` before enabling more services. Eight service templates pin
+# themselves to nomad01 via an attr.unique.hostname constraint (authentik,
+# csi-controller, netbox-sync, pulse, uptime-kuma, docs, samba-ad DC01,
+# unifi-dns), so that node carries most of the load. The limit you hit first is
+# RESERVABLE memory, not real pressure: with only authentik, docs, unifi-dns and
+# csi-controller running, Nomad already reserved 6.0 of 7.8 GiB on nomad01 and
+# would refuse to place anything further.
+#
+# Changing these replaces the VMs on the next apply. Nomad service data lives on
+# the NAS over CSI, but Vault's raft data is on the VM at /var/lib/vault-data —
+# have crypto/vault-credentials.json in hand before resizing.
+
+# nomad:
+#   cores: 4            # default 4
+#   memory: 8192        # MB, default 8192
+#   cpu_type: "qemu64"  # default "qemu64"; "host" for the physical CPU's features
+
+# =============================================================================
+# Kasm VM sizing (optional)
+# =============================================================================
+# Applies to kasm01 (VMID 930). Omit the block to keep the defaults below.
+# Hardcoded until 2026-12-16, so a resize done in the Proxmox UI was reverted
+# the next time option 1 regenerated terraform.tfvars.
+#
+# Raise `memory` before running concurrent workspace sessions — each session is
+# a container with its own desktop, and Kasm does not overcommit for you.
+#
+# cpu_type = "host" passes the physical CPU's instruction set (AES-NI, AVX)
+# through to the guest instead of the qemu64 baseline, which matters for
+# desktop/video workloads. The cost is live migration: a VM with "host" will
+# not migrate to a node with a different CPU. Irrelevant while kasm01 is pinned
+# to one node, so this is usually the right choice for a Kasm host.
+
+# kasm:
+#   cores: 4            # default 4
+#   memory: 8192        # MB, default 8192
+#   cpu_type: "qemu64"  # default "qemu64"
 
 # =============================================================================
 # Roaming Profiles (optional — maps network drive on domain login)

@@ -19,7 +19,7 @@ function resetDNSToGateway() {
     local NOMAD_IPS
     NOMAD_IPS=$(grep -E '"nomad[0-9]+"' terraform/terraform.tfvars 2>/dev/null | sed -n 's/.*ip = "\([^"]*\)".*/\1/p')
     for ip in $NOMAD_IPS; do
-      ssh -o StrictHostKeyChecking=no -o ConnectTimeout=5 \
+      ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 \
         -i "$ADMIN_KEY_PATH" "labadmin@${ip}" \
         "sudo resolvectl dns eth0 $GATEWAY_IP" 2>/dev/null || true
     done
@@ -34,7 +34,7 @@ function resetDNSToGateway() {
       node_name=$(jq -r ".nodes[$i].name" "$CLUSTER_INFO_FILE" 2>/dev/null)
       node_ip=$(jq -r ".nodes[$i].ip" "$CLUSTER_INFO_FILE" 2>/dev/null)
       if [ -n "$node_ip" ] && [ "$node_ip" != "null" ]; then
-        ssh -o StrictHostKeyChecking=no -o ConnectTimeout=5 \
+        ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 \
           -i "$ENTERPRISE_KEY_PATH" "root@${node_ip}" \
           "pvesh set /nodes/$node_name/dns -dns1 $GATEWAY_IP" 2>/dev/null || true
       fi
@@ -95,13 +95,13 @@ EOF
     return 0
   fi
 
-  local LAYER2_JOBS="traefik authentik samba-ad uptime-kuma lam netbox docs backup tailscale"
+  local LAYER2_JOBS="traefik authentik samba-ad uptime-kuma samadcon netbox docs backup tailscale"
   for job in $LAYER2_JOBS; do
-    if ssh -o StrictHostKeyChecking=no -o ConnectTimeout=5 \
+    if ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 \
       -i "$ADMIN_KEY_PATH" "labadmin@${NOMAD01_IP}" \
       "nomad job status $job" &>/dev/null; then
       doing "  Stopping $job..."
-      ssh -o StrictHostKeyChecking=no -i "$ADMIN_KEY_PATH" "labadmin@${NOMAD01_IP}" \
+      ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i "$ADMIN_KEY_PATH" "labadmin@${NOMAD01_IP}" \
         "nomad job stop -purge $job" 2>/dev/null || true
     fi
   done
@@ -140,7 +140,7 @@ WARNING: GlusterFS data lives on VM disks. Destroying VMs wipes ALL
 service data (Vault, Authentik DB, Samba AD, etc.).
 
 Layer 2 state will also be cleaned (services ran on this infrastructure).
-Packer templates (9001, 9002) are preserved unless you choose to remove them.
+Server templates (9801, 9802) are preserved unless you choose to remove them.
 #############################################################################
 
 EOF
@@ -179,7 +179,7 @@ EOF
 
   # Optionally remove Packer templates
   echo
-  read -rp "$(question "Also remove Packer templates (9001, 9002)? They take time to rebuild. [y/N]: ")" REMOVE_TEMPLATES
+  read -rp "$(question "Also remove server templates (9801, 9802)? They take time to rebuild. [y/N]: ")" REMOVE_TEMPLATES
   if [[ "$REMOVE_TEMPLATES" =~ ^[Yy]$ ]]; then
     if [ -z "${PROXMOX_HOST:-}" ]; then
       if [ -f "$CLUSTER_INFO_FILE" ]; then
@@ -192,8 +192,8 @@ EOF
 
     if [ -n "${PROXMOX_HOST:-}" ]; then
       doing "Removing Packer templates..."
-      removeTemplateIfExists 9001 "docker-template"
-      removeTemplateIfExists 9002 "nomad-template"
+      removeTemplateIfExists 9801 "docker-template"
+      removeTemplateIfExists 9802 "nomad-template"
       success "Packer templates removed"
     else
       warn "Cannot determine Proxmox host — remove templates manually"

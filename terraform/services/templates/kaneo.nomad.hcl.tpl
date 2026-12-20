@@ -171,7 +171,7 @@ NODE_EXTRA_CA_CERTS=/local/certs/root_ca.crt
 {{ with secret "secret/data/kaneo-oidc" }}{{ if .Data.data.oidc_endpoint }}
 CUSTOM_OAUTH_CLIENT_ID=kaneo
 CUSTOM_OAUTH_CLIENT_SECRET={{ .Data.data.oidc_client_secret }}
-CUSTOM_OAUTH_DISCOVERY_URL=https://auth.${dns_postfix}/application/o/kaneo/.well-known/openid-configuration
+CUSTOM_OAUTH_DISCOVERY_URL=https://${authentik_subdomain}.${dns_postfix}/application/o/kaneo/.well-known/openid-configuration
 CUSTOM_OAUTH_SCOPES=openid,profile,email
 CUSTOM_AUTH_PKCE=true
 {{ end }}{{ end }}

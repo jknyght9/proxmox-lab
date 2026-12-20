@@ -6,7 +6,17 @@ locals {
   node_ip_map = var.proxmox_node_ips
 
   # Effective DNS nodes: use configured list or fall back to empty
-  effective_dns_main_nodes = length(var.dns_main_nodes) > 0 ? var.dns_main_nodes : []
+  deploy_dns               = var.dns_backend == "pihole"
+  effective_dns_main_nodes = local.deploy_dns && length(var.dns_main_nodes) > 0 ? var.dns_main_nodes : []
+
+  # Prefix length for guest addresses. Previously taken from
+  # var.dns_main_nodes[0].ip, which made every VM depend on the DNS LXC list
+  # existing — so "do not deploy Pi-hole" could not be expressed at all.
+  # network_cidr carries it directly; the old path remains as a fallback for
+  # a tfvars written before network_cidr existed.
+  network_prefix_len = var.network_cidr != "" ? split("/", var.network_cidr)[1] : (
+    length(var.dns_main_nodes) > 0 ? split("/", var.dns_main_nodes[0].ip)[1] : "24"
+  )
 }
 
 # =============================================================================
@@ -16,15 +26,15 @@ locals {
 module "nomad" {
   source = "./vm-nomad"
 
-  dns_postfix       = var.dns_postfix
-  dns_primary_ip    = var.dns_primary_ipv4
-  proxmox_endpoint  = var.proxmox_endpoint
-  proxmox_bridge    = var.network_interface_bridge
-  node_ip_map       = local.node_ip_map
-  vm_storage        = var.vm_storage
-  template_node     = var.proxmox_target_node
-  network_gateway   = var.network_gateway_address
-  network_cidr_bits = split("/", var.dns_main_nodes[0].ip)[1]
+  dns_postfix      = var.dns_postfix
+  dns_primary_ip   = var.dns_primary_ipv4
+  proxmox_endpoint = var.proxmox_endpoint
+  proxmox_bridge   = var.network_interface_bridge
+  node_ip_map      = local.node_ip_map
+  vm_storage       = var.vm_storage
+  template_node    = var.proxmox_target_node
+  network_gateway  = var.network_gateway_address
+  network_cidr_bits = local.network_prefix_len
   vm_configs        = var.nomad_vm_configs
 
   ssh_enterprise_private_key_file = var.ssh_enterprise_private_key_file
@@ -75,7 +85,7 @@ resource "nomad_job" "vault" {
 
   jobspec = templatefile("${path.module}/templates/vault.nomad.hcl.tpl", {
     dns_postfix       = var.dns_postfix
-    vault_tls_enabled = local.vault_configured
+    vault_tls_enabled = var.vault_tls_enabled
     vault_version     = var.vault_version
     # Raft retry_join targets — every Nomad VM gets a Vault. Each peer
     # tries to join all the others; whoever's leader (or whoever's first
@@ -98,6 +108,10 @@ resource "nomad_job" "vault" {
 # =============================================================================
 
 module "dns-main" {
+  # Only with the pihole backend. With "unifi" the records live on the
+  # controller and these containers would be deployed and never used.
+  count = local.deploy_dns ? 1 : 0
+
   source = "./lxc-pihole"
 
   cluster_name     = "main"
@@ -134,16 +148,16 @@ module "kasm" {
   count  = var.deploy_kasm ? 1 : 0
   source = "./vm-kasm"
 
-  dns_postfix         = var.dns_postfix
-  dns_primary_ip      = var.dns_primary_ipv4
-  proxmox_endpoint    = var.proxmox_endpoint
-  proxmox_bridge      = var.network_interface_bridge
-  node_ip_map         = local.node_ip_map
-  vm_storage          = var.vm_storage
-  template_node       = var.proxmox_target_node
-  network_gateway     = var.network_gateway_address
-  network_cidr_bits   = split("/", var.dns_main_nodes[0].ip)[1]
-  vm_configs          = var.kasm_vm_configs
+  dns_postfix        = var.dns_postfix
+  dns_primary_ip     = var.dns_primary_ipv4
+  proxmox_endpoint   = var.proxmox_endpoint
+  proxmox_bridge     = var.network_interface_bridge
+  node_ip_map        = local.node_ip_map
+  vm_storage         = var.vm_storage
+  template_node      = var.proxmox_target_node
+  network_gateway    = var.network_gateway_address
+  network_cidr_bits  = local.network_prefix_len
+  vm_configs         = var.kasm_vm_configs
   kasm_admin_password = local.vault_configured ? data.vault_kv_secret_v2.kasm[0].data["admin_password"] : "vault-not-configured"
 
   ssh_enterprise_private_key_file = var.ssh_enterprise_private_key_file
@@ -166,7 +180,7 @@ module "builder" {
   vm_storage        = var.vm_storage
   template_node     = var.proxmox_target_node
   network_gateway   = var.network_gateway_address
-  network_cidr_bits = split("/", var.dns_main_nodes[0].ip)[1]
+  network_cidr_bits = local.network_prefix_len
   vm_configs        = var.builder_vm_configs
   runner_labels     = var.builder_runner_labels
 
@@ -201,7 +215,7 @@ module "pbs" {
   node_ip_map       = local.node_ip_map
   template_node     = var.pbs_template_node != "" ? var.pbs_template_node : var.proxmox_target_node
   network_gateway   = var.network_gateway_address
-  network_cidr_bits = split("/", var.dns_main_nodes[0].ip)[1]
+  network_cidr_bits = local.network_prefix_len
   vm_configs        = var.pbs_vm_configs
 
   iscsi_portal        = var.pbs_iscsi_portal

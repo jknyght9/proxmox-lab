@@ -129,9 +129,21 @@ UNIFI_HOST=https://${unifi_address}
 UNIFI_SITE=${unifi_site}
 UNIFI_VERIFY_TLS=false
 CORS_ORIGINS='["https://unifi-dns.${dns_postfix}"]'
-# Trust internal CA (Python httpx/requests)
+%{ if acme_enabled ~}
+# NO CA override with ACME on. Both of these REPLACE the trust store rather than
+# extending it, so pointing them at root_ca.crt left this container trusting one
+# certificate and discarding the stock certifi roots — every OIDC call to
+# auth.${dns_postfix} then died with
+#   [SSL: CERTIFICATE_VERIFY_FAILED] unable to get local issuer certificate
+# and /api/auth/login returned 500. With ACME the lab's endpoints carry publicly
+# trusted certs, so the image's own bundle is the correct one. Proven in place:
+# the same httpx request fails with the override and returns 200 without it.
+%{ else ~}
+# Internal PKI mode: lab endpoints are signed by the lab root, which is NOT in
+# any stock bundle, so the override is required here.
 REQUESTS_CA_BUNDLE=/local/certs/root_ca.crt
 SSL_CERT_FILE=/local/certs/root_ca.crt
+%{ endif ~}
 EOH
         destination = "secrets/backend.env"
         env         = true

@@ -219,12 +219,37 @@ resource "null_resource" "nas_domain_join" {
           exit 0
         fi
 
-        # Configure DNS to the Samba DCs (they serve the AD SRV records); keep
-        # DNS_IP as a non-AD fallback. See the DC01_IP/DC02_IP note above.
-        echo "[+] Setting DNS to Samba DCs (ns1=$DC01_IP ns2=$DC02_IP) fallback=$DNS_IP..."
+        # Configure DNS to the Samba DCs ONLY - no non-AD fallback.
+        #
+        # TrueNAS validates the domain against EVERY configured nameserver, not
+        # just the first that answers. Keeping DNS_IP as nameserver3 therefore
+        # fails the join outright:
+        #   [EINVAL] directoryservices.update.configuration.domain: Forward
+        #   lookup of "_kerberos._tcp.JDCLABS.NET." failed with nameserver
+        #   10.1.50.1
+        # even though ns1/ns2 (the DCs) resolve that SRV record correctly.
+        # Verified on this cluster: dig @DC _kerberos._tcp.<realm> SRV returns
+        # dc01/dc02 on port 88, and the failure named the fallback specifically.
+        #
+        # Dropping the fallback is safe: Samba's internal DNS forwards non-AD
+        # queries upstream, so the DCs still resolve external names (verified -
+        # google.com answers from both DCs). The NAS loses resolution only for
+        # lab service records held in the UniFi/Pi-hole backend, which it does
+        # not need to reach.
+        #
+        # nameserver3 is sent EMPTY rather than omitted so a previously
+        # configured fallback is actively cleared; TrueNAS keeps absent fields.
+        if [ -n "$DC02_IP" ]; then
+          NS_JSON="{\"nameserver1\":\"$DC01_IP\",\"nameserver2\":\"$DC02_IP\",\"nameserver3\":\"\"}"
+        else
+          NS_JSON="{\"nameserver1\":\"$DC01_IP\",\"nameserver2\":\"\",\"nameserver3\":\"\"}"
+        fi
+        echo "[+] Setting DNS to Samba DCs only (ns1=$DC01_IP ns2=$${DC02_IP:-none}, no fallback)..."
         curl -sk -X PUT -H "Authorization: Bearer $API_KEY" -H "Content-Type: application/json" \
-          "$API/network/configuration" \
-          -d "{\"nameserver1\":\"$DC01_IP\",\"nameserver2\":\"$DC02_IP\",\"nameserver3\":\"$DNS_IP\"}" >/dev/null
+          "$API/network/configuration" -d "$NS_JSON" >/dev/null
+
+        # Let the NAS pick up the new resolvers before the join validates them.
+        sleep 5
 
         # Ensure Kerberos realm exists
         echo "[+] Registering Kerberos realm..."

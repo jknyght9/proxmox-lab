@@ -146,9 +146,16 @@ variable "deploy_uptime_kuma" {
   default = false
 }
 
-variable "deploy_lam" {
-  type    = bool
-  default = false
+variable "deploy_samadcon" {
+  type        = bool
+  description = "Samba AD console (GPO editor, per-admin Kerberos). Replaces LAM."
+  default     = false
+}
+
+variable "samadcon_image" {
+  type        = string
+  description = "SAMADCON container image. Pinned, not :latest - this one holds AD."
+  default     = "ghcr.io/onlinecrash24/samadcon:0.6.38"
 }
 
 variable "deploy_netbox" {
@@ -184,7 +191,7 @@ variable "deploy_csi" {
 variable "csi_driver_nfs_version" {
   type        = string
   description = "Image tag for registry.k8s.io/sig-storage/nfsplugin"
-  default     = "v4.11.0"
+  default     = "v4.13.6"
 }
 
 variable "configure_netbox" {
@@ -259,7 +266,7 @@ variable "deploy_pulse" {
 variable "pulse_image" {
   type        = string
   description = "Pulse container image ref"
-  default     = "rcourtman/pulse:v6.5.0"
+  default     = "rcourtman/pulse:v6.10.0"
 }
 
 variable "pulse_pve_host" {
@@ -285,7 +292,7 @@ variable "pulse_pve_host" {
 # requests (Authentik emits group NAMES, so these must match exactly).
 # --- SSO application role groups (canonical — one source of truth) -----------
 # The lab's two role groups, used across every SSO-integrated app. Admin-only
-# apps (Vault, Nomad, Traefik, Pi-hole, LAM, UniFi, UniFi DNS) bind ONLY
+# apps (Vault, Nomad, Traefik, Pi-hole, SAMADCON, UniFi, UniFi DNS) bind ONLY
 # sso_admin_groups; shared apps (Netbox, Pulse, Forgejo, Kaneo, Kasm) bind both
 # groups and map admins -> admin / users -> basic role inside the app.
 #
@@ -374,7 +381,7 @@ variable "proxmox_node_ips" {
 }
 
 # =============================================================================
-# AD Configuration (used by samba-dc, lam, domain-join)
+# AD Configuration (used by samba-dc, samadcon, domain-join)
 # =============================================================================
 
 variable "ad_realm" {
@@ -387,6 +394,36 @@ variable "ad_domain" {
   type        = string
   description = "Active Directory NetBIOS domain (e.g., JDCLABS)"
   default     = ""
+}
+
+# SAMADCON realm override. During a parallel-run realm migration the console
+# (the go-forward management surface) can be pointed at the NEW realm while the
+# legacy services (samba-ad, NAS join, Authentik LDAP source, roaming profiles)
+# stay on var.ad_realm. Empty => fall back to var.ad_realm (no migration in
+# flight). The real value is site-specific and lives in the gitignored overlay
+# tfvars, never in a tracked file.
+variable "samadcon_realm" {
+  type        = string
+  description = "AD realm SAMADCON manages (e.g., MYLAB.LAN). Empty => fall back to ad_realm."
+  default     = ""
+}
+
+# Public subdomain label for the Authentik host (auth.<dns_postfix> ->
+# <authentik_subdomain>.<dns_postfix>). Default "auth" keeps the repo
+# site-agnostic; the overlay sets "login" at the public-DNS/cert flip so the
+# Kerberos-realm move stays decoupled from the hostname move. Consumed by
+# dns-records.tf, authentik-apps.tf (OIDC endpoints), and the authentik /
+# authentik-ldap-outpost / kaneo jobspecs.
+variable "authentik_subdomain" {
+  type        = string
+  description = "Subdomain label for the Authentik host, e.g. auth or login."
+  default     = "auth"
+}
+
+variable "samadcon_dc_hosts" {
+  type        = list(string)
+  description = "DC IPs SAMADCON talks to and resolves through (each must serve the AD zone). Empty => fall back to the samba-ad DC placement."
+  default     = []
 }
 
 # Removed: var.backup_cron / backup_timezone / backup_retention_days.

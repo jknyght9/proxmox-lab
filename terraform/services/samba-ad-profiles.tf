@@ -19,7 +19,7 @@ variable "profile_share" {
 
 variable "profile_group" {
   type        = string
-  description = "AD group whose members receive a roaming-profile folder. Created automatically when any NAS has provides_profiles=true; membership is managed by you (LAM/samba-tool). profile-reconciler only provisions folders for members of this group."
+  description = "AD group whose members receive a roaming-profile folder. Created automatically when any NAS has provides_profiles=true; membership is managed by you (SAMADCON/samba-tool). profile-reconciler only provisions folders for members of this group."
   default     = "Profile Users"
 }
 

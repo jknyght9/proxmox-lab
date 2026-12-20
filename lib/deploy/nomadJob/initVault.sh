@@ -135,8 +135,19 @@ function writeServicesTfvars() {
   local SERVICES_TFVARS="${SCRIPT_DIR}/terraform/services/terraform.tfvars"
   local NOMAD_ADDR="http://${VAULT_IP}:4646"
 
+  # Follow dns_backend, the same way _labResolverTarget() does for the hosts.
+  # Reading dns_primary_ipv4 unconditionally hands every Nomad container the
+  # Pi-hole VIP as its resolver — but with dns_backend=unifi no Pi-hole LXCs are
+  # deployed, so that address answers nothing. Traefik's ACME client then cannot
+  # resolve the Let's Encrypt directory and the wildcard is never issued:
+  #   dial tcp: lookup acme-staging-v02.api.letsencrypt.org on 10.1.50.4:53
   local DNS_SERVER_IP=""
-  DNS_SERVER_IP=$(sed -n 's/^dns_primary_ipv4.*=.*"\(.*\)"/\1/p' "${SCRIPT_DIR}/terraform/terraform.tfvars" 2>/dev/null || true)
+  if declare -f _labResolverTarget >/dev/null 2>&1; then
+    DNS_SERVER_IP=$(_labResolverTarget 2>/dev/null | cut -d'|' -f1)
+  fi
+  if [ -z "$DNS_SERVER_IP" ]; then
+    DNS_SERVER_IP=$(sed -n 's/^dns_primary_ipv4.*=.*"\(.*\)"/\1/p' "${SCRIPT_DIR}/terraform/terraform.tfvars" 2>/dev/null || true)
+  fi
 
   local NOMAD_IPS_HCL=""
   NOMAD_IPS_HCL=$(sed -n 's/.*"\(nomad[0-9]*\)".*ip = "\([^"]*\)".*/  \1 = "\2"/p' "${SCRIPT_DIR}/terraform/terraform.tfvars" 2>/dev/null || true)
@@ -187,7 +198,7 @@ function writeServicesTfvars() {
   }
 
   local PREV_DEPLOY_TRAEFIK PREV_DEPLOY_DNS_RECORDS
-  local PREV_DEPLOY_AUTHENTIK PREV_DEPLOY_SAMBA_AD PREV_DEPLOY_LAM
+  local PREV_DEPLOY_AUTHENTIK PREV_DEPLOY_SAMBA_AD PREV_DEPLOY_SAMADCON
   local PREV_DEPLOY_UPTIME_KUMA PREV_DEPLOY_NETBOX PREV_DEPLOY_TAILSCALE
   local PREV_DEPLOY_CSI PREV_DEPLOY_UNIFI_DNS PREV_DEPLOY_PULSE
   local PREV_DEPLOY_FORGEJO PREV_DEPLOY_KANEO PREV_DEPLOY_FORGEJO_RUNNER
@@ -201,7 +212,7 @@ function writeServicesTfvars() {
   PREV_DEPLOY_DNS_RECORDS=$(_preserve_bool "deploy_dns_records" "true")
   PREV_DEPLOY_AUTHENTIK=$(_preserve_bool "deploy_authentik"   "false")
   PREV_DEPLOY_SAMBA_AD=$(_preserve_bool  "deploy_samba_ad"    "false")
-  PREV_DEPLOY_LAM=$(_preserve_bool       "deploy_lam"         "false")
+  PREV_DEPLOY_SAMADCON=$(_preserve_bool  "deploy_samadcon"    "false")
   PREV_DEPLOY_UPTIME_KUMA=$(_preserve_bool "deploy_uptime_kuma" "false")
   PREV_DEPLOY_NETBOX=$(_preserve_bool    "deploy_netbox"      "false")
   PREV_DEPLOY_TAILSCALE=$(_preserve_bool "deploy_tailscale"   "false")
@@ -210,7 +221,18 @@ function writeServicesTfvars() {
   # only storage backend — default "true" so a regen never silently drops it to
   # the variable default (false) and plans a teardown of all stateful volumes.
   PREV_DEPLOY_CSI=$(_preserve_bool       "deploy_csi"         "true")
-  PREV_DEPLOY_UNIFI_DNS=$(_preserve_bool "deploy_unifi_dns"   "false")
+  # deploy_unifi_dns follows dns_backend rather than being set independently:
+  # the unifi backend needs the reconciler job, the pihole backend must not get
+  # it. Keeping them separate is how a deploy ended up building Pi-hole LXCs
+  # while writing records to the controller.
+  local _dns_backend_early
+  _dns_backend_early=$(yq -r '.dns_backend // "pihole"' "${SCRIPT_DIR}/bootstrap.yml" 2>/dev/null \
+    | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+  if [ "$_dns_backend_early" = "unifi" ]; then
+    PREV_DEPLOY_UNIFI_DNS=true
+  else
+    PREV_DEPLOY_UNIFI_DNS=$(_preserve_bool "deploy_unifi_dns"   "false")
+  fi
   PREV_DEPLOY_PULSE=$(_preserve_bool     "deploy_pulse"       "false")
   PREV_DEPLOY_FORGEJO=$(_preserve_bool   "deploy_forgejo"     "false")
   PREV_DEPLOY_KANEO=$(_preserve_bool     "deploy_kaneo"       "false")
@@ -298,7 +320,7 @@ deploy_traefik     = ${PREV_DEPLOY_TRAEFIK}
 deploy_dns_records = ${PREV_DEPLOY_DNS_RECORDS}
 deploy_authentik   = ${PREV_DEPLOY_AUTHENTIK}
 deploy_samba_ad    = ${PREV_DEPLOY_SAMBA_AD}
-deploy_lam         = ${PREV_DEPLOY_LAM}
+deploy_samadcon    = ${PREV_DEPLOY_SAMADCON}
 deploy_uptime_kuma = ${PREV_DEPLOY_UPTIME_KUMA}
 deploy_netbox      = ${PREV_DEPLOY_NETBOX}
 deploy_tailscale   = ${PREV_DEPLOY_TAILSCALE}
@@ -460,15 +482,47 @@ EOF
 
       # Stop and purge the Vault job
       doing "Stopping Vault..."
-      ssh -o StrictHostKeyChecking=no -i "${ADMIN_KEY_PATH:-${SCRIPT_DIR}/crypto/labadmin}" \
+      ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i "${ADMIN_KEY_PATH:-${SCRIPT_DIR}/crypto/labadmin}" \
         labadmin@${VAULT_IP} "nomad job stop -purge vault 2>/dev/null || true" || true
       sleep 3
 
-      # Wipe Vault data and all service data that depends on Vault secrets
-      # (Authentik DB has bootstrap token/passwords baked in from old Vault)
-      doing "Wiping stale Vault and service data..."
-      ssh -o StrictHostKeyChecking=no -i "${ADMIN_KEY_PATH:-${SCRIPT_DIR}/crypto/labadmin}" \
-        labadmin@${VAULT_IP} "sudo rm -rf /srv/gluster/nomad-data/vault/* /srv/gluster/nomad-data/vault-tls/* /srv/gluster/nomad-data/authentik/postgres/* /srv/gluster/nomad-data/authentik/data/*" || true
+      # Wipe Vault's Raft state on EVERY Nomad node.
+      #
+      # Vault is a system job using integrated Raft with host bind mounts
+      # (/var/lib/vault-data, /var/lib/vault-tls per vault.nomad.hcl.tpl), not
+      # the CSI/NFS volumes the other services use — and definitely not the
+      # retired GlusterFS paths this used to target. Wiping one node is not
+      # enough: any surviving peer re-forms the old cluster, so Vault comes
+      # back initialized while its only unseal key has been deleted, which
+      # makes the data unrecoverable.
+      #
+      # This must succeed before the credentials file is discarded, so failures
+      # are fatal rather than swallowed with `|| true`.
+      local _vault_nodes _n _wipe_failed=0
+      _vault_nodes=$(awk '/nomad_vm_configs/,/^}/' "$SCRIPT_DIR/terraform/terraform.tfvars" 2>/dev/null \
+        | grep -oE '"nomad[0-9]+".*ip = "[^"]+"' \
+        | grep -oE 'ip = "[^"]+"' | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+')
+      [ -z "$_vault_nodes" ] && _vault_nodes="$VAULT_IP"
+
+      doing "Wiping stale Vault state on: $(echo $_vault_nodes | tr '\n' ' ')"
+      for _n in $_vault_nodes; do
+        if ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
+             -i "${ADMIN_KEY_PATH:-${SCRIPT_DIR}/crypto/labadmin}" "labadmin@${_n}" \
+             "sudo rm -rf /var/lib/vault-data/* /var/lib/vault-data/.[!.]* /var/lib/vault-tls/* 2>/dev/null; \
+              test -z \"\$(sudo ls -A /var/lib/vault-data 2>/dev/null)\""; then
+          info "  ${_n}: vault state cleared"
+        else
+          error "  ${_n}: could not clear /var/lib/vault-data"
+          _wipe_failed=1
+        fi
+      done
+      if [ "$_wipe_failed" != 0 ]; then
+        error "Refusing to continue: Vault state survives on at least one node."
+        error "It would come back initialized with no recoverable unseal key."
+        info  "  Fix: nomad job stop -purge vault, then on each Nomad VM:"
+        info  "       sudo rm -rf /var/lib/vault-data/* /var/lib/vault-tls/*"
+        return 1
+      fi
 
       # Clear stale Layer 2 state
       rm -f "${SCRIPT_DIR}/terraform/services/terraform.tfstate" "${SCRIPT_DIR}/terraform/services/terraform.tfstate.backup" 2>/dev/null || true
@@ -480,10 +534,25 @@ EOF
         -target=nomad_job.vault \
         -target=null_resource.vault_directories || { error "Failed to redeploy Vault"; return 1; }
 
-      # Wait for Vault to start
-      sleep 5
+      # Wait for Vault to come back AND confirm it is actually uninitialized
+      # before recursing. Recursing blindly is what turned this recovery into a
+      # loop: init on an already-initialized Vault just fails, every run.
+      doing "Waiting for Vault to come back uninitialized..."
+      local _i _init_state=""
+      for _i in $(seq 1 60); do
+        _init_state=$(curl -sk --connect-timeout 2 --max-time 4 \
+          "http://${VAULT_IP}:8200/v1/sys/seal-status" 2>/dev/null \
+          | jq -r '.initialized' 2>/dev/null)
+        [ "$_init_state" = "false" ] && break
+        sleep 2
+      done
+      if [ "$_init_state" != "false" ]; then
+        error "Vault still reports initialized=${_init_state:-unreachable} after the wipe"
+        error "Not retrying — a re-init would fail and the unseal key is already gone."
+        info  "  Check: nomad job status vault; and that /var/lib/vault-data is empty on every node"
+        return 1
+      fi
 
-      # Recurse — Vault should now be uninitialized
       doing "Retrying Vault initialization..."
       initAndUnsealVault "$VAULT_IP"
       return $?
@@ -533,10 +602,20 @@ EOF
   ROOT_TOKEN=$(jq -r '.root_token' "$VAULT_CREDENTIALS_FILE")
   VAULT_ADDR_FINAL=$(jq -r '.vault_address' "$VAULT_CREDENTIALS_FILE")
   local NOMAD_ADDR="http://${VAULT_IP}:4646"
+  # vault_tls_enabled tracks the scheme we just PROBED, so Layer 1 keeps
+  # rendering the listener Vault is actually serving. Without this the flag
+  # defaults to false on the next apply and Vault drops back to plain HTTP
+  # while Nomad is still configured for https — the agent then cannot
+  # fingerprint Vault, attr.vault.version disappears, and every job carrying a
+  # vault{} stanza (Traefik, Authentik) stops placing.
+  local VAULT_TLS_FLAG=false
+  case "$VAULT_ADDR_FINAL" in https://*) VAULT_TLS_FLAG=true ;; esac
+
   cat > "${SCRIPT_DIR}/terraform/vault.auto.tfvars" <<EOF
-vault_address = "${VAULT_ADDR_FINAL}"
-vault_token   = "${ROOT_TOKEN}"
-nomad_address = "${NOMAD_ADDR}"
+vault_address     = "${VAULT_ADDR_FINAL}"
+vault_token       = "${ROOT_TOKEN}"
+nomad_address     = "${NOMAD_ADDR}"
+vault_tls_enabled = ${VAULT_TLS_FLAG}
 EOF
   chmod 600 "${SCRIPT_DIR}/terraform/vault.auto.tfvars"
   success "terraform/vault.auto.tfvars written"

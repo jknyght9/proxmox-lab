@@ -116,6 +116,137 @@ function isVaultSealed() {
 #
 # Arguments: $1 = protocol (http or https — defaults to https)
 # Reads vault IPs from terraform.tfvars nomad_vm_configs.
+# Final gate before a deploy claims success.
+#
+# Why this exists: setup.sh unseals right after the TLS flip and then keeps
+# working — re-applying Layer 2, restarting Nomad for the Vault address, placing
+# service jobs. Any of that can bounce the Vault allocs, and a restarted Vault
+# comes back SEALED. The deploy then printed "Deployment complete!" over a
+# cluster where every peer was sealed, which silently broke every job whose
+# templates read from Vault: Traefik died on secret/data/traefik-acme and
+# Authentik's tasks never started. Observed 2026-11-01.
+#
+# So verify at the END, not only at the flip, and fail loudly rather than
+# reporting success over a sealed cluster.
+# True when ANY Vault peer reports itself active (HTTP 200 on /sys/health).
+function _vaultClusterHasLeader() {
+  local proto="${1:-https}" ip code
+  for ip in $(_vaultPeerIPs 2>/dev/null); do
+    code=$(curl -sk -o /dev/null -w '%{http_code}' --connect-timeout 2 --max-time 5 \
+             "${proto}://${ip}:8200/v1/sys/health" 2>/dev/null)
+    [ "$code" = "200" ] && return 0
+  done
+  return 1
+}
+
+# waitForVaultActive <proto> <ip> [tries]
+# Wait until Vault has an ACTIVE node, not merely an unsealed one.
+#
+# /v1/sys/health encodes exactly this distinction in its status code:
+#   200  initialized, unsealed and ACTIVE (a leader exists)
+#   429  unsealed but STANDBY
+#   472  DR standby        473  performance standby
+#   501  not initialized   503  sealed
+#
+# Unsealing returns before Raft has finished electing a leader, so a gate that
+# only checks sealed=false lets Terraform through too early and the Vault
+# provider fails its very first call:
+#   GET /v1/auth/token/lookup-self -> 500
+#   "local node not active but active cluster node not found"
+# That is what broke the post-TLS-flip Layer 2 re-apply: Vault restarted with
+# TLS, all three peers unsealed, and the apply started during the election.
+function waitForVaultActive() {
+  local proto="${1:-https}" ip="$2" tries="${3:-60}"
+  [ -z "$ip" ] && { warn "waitForVaultActive: no IP given — skipping"; return 0; }
+
+  doing "Waiting for an active Vault node on ${proto}://${ip}:8200..."
+  local i code=""
+  for ((i = 1; i <= tries; i++)); do
+    code=$(curl -sk -o /dev/null -w '%{http_code}' --connect-timeout 2 --max-time 5 \
+             "${proto}://${ip}:8200/v1/sys/health" 2>/dev/null)
+    case "$code" in
+      200) success "Vault is active (leader elected)"; return 0 ;;
+      429) # This node is a standby. That is fine on its own: a Vault standby
+           # forwards both reads AND writes to the active node, verified
+           # against this cluster with token/lookup-self and a KV write
+           # through a 429 peer. The condition we actually need is that the
+           # CLUSTER has a leader, not that this particular IP is it — the
+           # leader often lands on nomad02, and gating on nomad01 alone would
+           # spin for the full timeout and fail a perfectly healthy deploy.
+           if _vaultClusterHasLeader "$proto"; then
+             success "Vault is active (leader elected on another peer; this node forwards)"
+             return 0
+           fi
+           [ $((i % 5)) -eq 0 ] && info "  unsealed but standby — no leader on any peer yet (${i}/${tries})" ;;
+      503) [ $((i % 5)) -eq 0 ] && info "  still sealed (${i}/${tries})" ;;
+      501) [ $((i % 5)) -eq 0 ] && info "  not initialized yet (${i}/${tries})" ;;
+      *)   [ $((i % 5)) -eq 0 ] && info "  HTTP ${code:-no response} (${i}/${tries})" ;;
+    esac
+    sleep 2
+  done
+
+  error "Vault never reported an active node (last HTTP ${code:-none})"
+  info  "  Terraform's Vault provider fails its token lookup until a leader exists."
+  info  "  Check: nomad alloc logs -job vault | tail -40"
+  return 1
+}
+
+function verifyVaultUnsealed() {
+  local proto="${1:-https}"
+  doing "Verifying Vault is unsealed on every peer..."
+
+  local ips
+  ips=$(_vaultPeerIPs) || true
+  if [ -z "$ips" ]; then
+    warn "  Could not determine Vault peer IPs — skipping final seal check"
+    return 0
+  fi
+
+  local sealed_any=false ip state
+  # Read .sealed with has(), never `.sealed // "unknown"`: jq's // is
+  # null-OR-FALSE, so an UNSEALED Vault (sealed:false) came back "unknown" and
+  # every healthy peer was reported "unreachable", then "still sealed" after a
+  # successful re-unseal. That printed a red failure over a perfectly good
+  # Vault. The same trap is called out for `// true` at the top of this file.
+  for ip in $ips; do
+    state=$(curl -sk --max-time 5 "${proto}://${ip}:8200/v1/sys/seal-status" 2>/dev/null \
+            | jq -r 'if has("sealed") then .sealed else "unknown" end' 2>/dev/null)
+    case "$state" in
+      false) info  "  ${ip}: unsealed" ;;
+      true)  warn  "  ${ip}: SEALED"; sealed_any=true ;;
+      *)     warn  "  ${ip}: unreachable"; sealed_any=true ;;
+    esac
+  done
+
+  [ "$sealed_any" = false ] && { success "All Vault peers unsealed"; return 0; }
+
+  doing "  Re-unsealing..."
+  unsealAllVaults "$proto" || true
+
+  sealed_any=false
+  for ip in $ips; do
+    state=$(curl -sk --max-time 5 "${proto}://${ip}:8200/v1/sys/seal-status" 2>/dev/null \
+            | jq -r 'if has("sealed") then .sealed else "unknown" end' 2>/dev/null)
+    [ "$state" = "false" ] || { warn "  ${ip}: still sealed"; sealed_any=true; }
+  done
+
+  if [ "$sealed_any" = true ]; then
+    error "Vault is still sealed after a second attempt — jobs reading from Vault will fail"
+    info  "  Unseal by hand, then re-run: ./setup.sh --dev → d5"
+    return 1
+  fi
+  success "All Vault peers unsealed (recovered)"
+  return 0
+}
+
+# Shared peer-IP lookup, so verifyVaultUnsealed and unsealAllVaults cannot
+# disagree about which hosts make up the cluster.
+function _vaultPeerIPs() {
+  awk '/nomad_vm_configs/,/^}/' "$SCRIPT_DIR/terraform/terraform.tfvars" 2>/dev/null \
+    | grep -oE '"nomad[0-9]+".*ip = "[^"]+"' \
+    | grep -oE 'ip = "[^"]+"' | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+'
+}
+
 function unsealAllVaults() {
   local proto="${1:-https}"
   if [ ! -f "$VAULT_CREDENTIALS_FILE" ]; then

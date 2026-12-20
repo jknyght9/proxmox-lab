@@ -133,7 +133,7 @@ EOH
       driver = "docker"
 
       config {
-        image        = "netboxcommunity/netbox:v4.5.8"
+        image        = "netboxcommunity/netbox:v4.7.7"
         network_mode = "host"
         volumes = [
           "local/nginx-unit.json:/etc/unit/nginx-unit.json:ro",
@@ -191,8 +191,23 @@ SUPERUSER_NAME=admin
 REMOTE_AUTH_ENABLED=True
 REMOTE_AUTH_BACKEND=social_core.backends.open_id_connect.OpenIdConnectAuth
 # Trust internal CA for OIDC discovery
+%{ if acme_enabled ~}
+# No CA override under ACME. REQUESTS_CA_BUNDLE and SSL_CERT_FILE REPLACE the
+# trust store rather than extending it, so pinning them at root_ca.crt leaves
+# this container trusting one certificate and discarding its stock public roots.
+# Harmless while Traefik used internal PKI (root_ca.crt was then the correct
+# single anchor); fatal once Traefik serves ACME certs, as every outbound call
+# to a lab endpoint fails with
+#   certificate verify failed: unable to get local issuer certificate
+# Seen as a 500 from unifi-dns /api/auth/login and as a rejected Vault OIDC
+# config. Under ACME the lab's endpoints are publicly signed, so the image's own
+# bundle is the correct one.
+%{ else ~}
+# Internal PKI mode: lab endpoints are signed by the lab root, which no stock
+# bundle contains, so the override is required.
 REQUESTS_CA_BUNDLE=/local/certs/root_ca.crt
 SSL_CERT_FILE=/local/certs/root_ca.crt
+%{ endif ~}
 EOH
         destination = "secrets/netbox.env"
         env         = true
@@ -336,7 +351,7 @@ SSOCFG
       driver = "docker"
 
       config {
-        image        = "netboxcommunity/netbox:v4.5.8"
+        image        = "netboxcommunity/netbox:v4.7.7"
         network_mode = "host"
         entrypoint   = ["/usr/bin/bash", "-c"]
         args         = ["echo 'Waiting for Netbox server...'; while ! curl -sf http://127.0.0.1:8080/login/ >/dev/null 2>&1; do sleep 5; done; echo 'Server ready, starting worker'; /opt/netbox/venv/bin/python /opt/netbox/netbox/manage.py rqworker"]
@@ -379,7 +394,7 @@ EOH
       driver = "docker"
 
       config {
-        image        = "netboxcommunity/netbox:v4.5.8"
+        image        = "netboxcommunity/netbox:v4.7.7"
         network_mode = "host"
         entrypoint   = ["/usr/bin/bash", "-c"]
         args         = ["echo 'Waiting for Netbox server...'; while ! curl -sf http://127.0.0.1:8080/login/ >/dev/null 2>&1; do sleep 5; done; echo 'Server ready, starting housekeeping'; while true; do /opt/netbox/venv/bin/python /opt/netbox/netbox/manage.py housekeeping; sleep 3600; done"]

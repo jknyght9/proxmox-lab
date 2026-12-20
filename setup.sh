@@ -32,6 +32,8 @@ source "$SCRIPT_DIR/lib/proxmox/purgeClusterResources.sh"
 source "$SCRIPT_DIR/lib/proxmox/selectSharedStorage.sh"
 source "$SCRIPT_DIR/lib/proxmox/ssh.sh"
 source "$SCRIPT_DIR/lib/proxmox/templateHelpers.sh"
+source "$SCRIPT_DIR/lib/proxmox/latestImages.sh"
+source "$SCRIPT_DIR/lib/proxmox/rebuildBaseTemplates.sh"
 
 source "$SCRIPT_DIR/lib/packerHelpers.sh"
 source "$SCRIPT_DIR/lib/deploy/purgeDeployment.sh"
@@ -39,6 +41,8 @@ source "$SCRIPT_DIR/lib/deploy/rollbackDeployment.sh"
 source "$SCRIPT_DIR/lib/deploy/rollbackManual.sh"
 source "$SCRIPT_DIR/lib/deploy/nomadJob/initVault.sh"
 source "$SCRIPT_DIR/lib/deploy/nomadJob/unsealVault.sh"
+source "$SCRIPT_DIR/lib/deploy/nomadJob/healJobs.sh"
+source "$SCRIPT_DIR/lib/deploy/nomadJob/reapCSIMounts.sh"
 
 # -----------------------------------------------------------------------------
 # Argument parsing
@@ -78,13 +82,19 @@ DEPLOY_PHASE=0
 # -----------------------------------------------------------------------------
 
 # Run terraform in Layer 1 (infrastructure)
+# -it when a human is driving, -T when stdin is a pipe or FIFO. `docker compose
+# run -it` aborts with "cannot attach stdin to a TTY-enabled container because
+# stdin is not a terminal" the moment setup.sh is scripted, which killed Phase 1
+# instantly. Interactive behaviour is unchanged.
+if [ -t 0 ]; then DC_TTY=(-it); else DC_TTY=(-T); fi
+
 function tf() {
-  docker compose run --rm -it terraform "$@"
+  docker compose run --rm "${DC_TTY[@]}" terraform "$@"
 }
 
 # Run terraform in Layer 2 (services)
 function tf-services() {
-  docker compose run --rm -it terraform-services "$@"
+  docker compose run --rm "${DC_TTY[@]}" terraform-services "$@"
 }
 
 # Re-run the tfvars/pkrvars generators against the current cluster
@@ -502,7 +512,7 @@ function reconcileProfileFolders() {
   fi
 
   doing "Forcing profile-reconciler run on nomad01 ($nomad_ip)..."
-  ssh -o StrictHostKeyChecking=no -i "$CRYPTO_DIR/labadmin" labadmin@"$nomad_ip" \
+  ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i "$CRYPTO_DIR/labadmin" labadmin@"$nomad_ip" \
     'nomad job periodic force profile-reconciler' || {
       error "profile-reconciler job not deployed — is at least one nas_servers entry opted-in (provides_profiles=true)?"
       info  "  Configure in bootstrap.yml then re-run option 1 or d5"
@@ -534,102 +544,52 @@ function deployService() {
 }
 
 # Toggle HA — reads settings from bootstrap.yml, writes to terraform.tfvars, applies Layer 1
-function toggleHA() {
+# Enable a service toggle and apply Layer 2
+# Enable a LAYER 1 deploy toggle, persist it, apply, and reconcile the pool.
+#
+# Why this exists: option 3 used to run
+#   tf apply -auto-approve -var "deploy_kasm=true"
+# which creates the VM but leaves `deploy_kasm = false` in terraform.tfvars. The
+# flag lived only in that one command's argv, so the NEXT plan saw the module as
+# absent from configuration and queued it for destruction:
+#   module.kasm[0].proxmox_virtual_environment_vm.kasm["kasm01"] will be destroyed
+#   (because module.kasm[0] is not in configuration)
+# A deploy that silently arms the destruction of what it just built is worse than
+# one that fails. Caught on 2026-11-01 with a running kasm01.
+#
+# It also reconciles pool membership, which only deployAll did before, so a guest
+# deployed a la carte was missing from the pool-scoped PBS backup job.
+#
+# Mirrors enableService() for Layer 2, including the anchored sed: the "="
+# boundary stops a flag whose name prefixes another from matching.
+function enableLayer1Service() {
+  local var_name="deploy_${1}"
+  local tfvars="$SCRIPT_DIR/terraform/terraform.tfvars"
+
   ensureBootstrapComplete || return 1
+  [ -f "$tfvars" ] || { error "$tfvars not found — run option 1 first"; return 1; }
+  refreshGeneratedConfigs || warn "Could not regenerate tfvars — using existing values"
 
-  # Read HA settings from bootstrap.yml
-  _bootstrap_init_vars 2>/dev/null || true
-
-  local dns_ha_enabled dns_ha_vip dns_ha_router_id dns_ha_password
-  local traefik_ha_enabled traefik_ha_vip traefik_ha_router_id traefik_ha_password
-
-  dns_ha_enabled=$(yamlGet "ha_dns_enabled" 2>/dev/null || echo "false")
-  dns_ha_vip=$(yamlGet "ha_dns_vip" 2>/dev/null || echo "")
-  dns_ha_router_id=$(yamlGet "ha_dns_vrrp_router_id" 2>/dev/null || echo "51")
-  dns_ha_password=$(yamlGet "ha_dns_vrrp_password" 2>/dev/null || echo "pihole-ha")
-
-  traefik_ha_enabled=$(yamlGet "ha_traefik_enabled" 2>/dev/null || echo "false")
-  traefik_ha_vip=$(yamlGet "ha_traefik_vip" 2>/dev/null || echo "")
-  traefik_ha_router_id=$(yamlGet "ha_traefik_vrrp_router_id" 2>/dev/null || echo "53")
-  traefik_ha_password=$(yamlGet "ha_traefik_vrrp_password" 2>/dev/null || echo "traefik-ha")
-
-  if [ "$dns_ha_enabled" != "true" ] && [ "$traefik_ha_enabled" != "true" ]; then
-    error "No HA settings found in bootstrap.yml"
-    info "Add ha.dns and/or ha.traefik sections to bootstrap.yml first"
-    return 1
-  fi
-
-  local TFVARS="${SCRIPT_DIR}/terraform/terraform.tfvars"
-
-  echo
-  info "HA Configuration from bootstrap.yml:"
-  if [ "$dns_ha_enabled" = "true" ]; then
-    info "  DNS HA:     VIP=${dns_ha_vip} RouterID=${dns_ha_router_id}"
+  if grep -qE "^${var_name}[[:space:]]*=" "$tfvars"; then
+    sed -i.bak -E "s/^${var_name}([[:space:]]*=).*/${var_name} = true/" "$tfvars"
+    rm -f "$tfvars.bak"
   else
-    info "  DNS HA:     disabled"
+    echo "${var_name} = true" >> "$tfvars"
   fi
-  if [ "$traefik_ha_enabled" = "true" ]; then
-    info "  Traefik HA: VIP=${traefik_ha_vip} RouterID=${traefik_ha_router_id}"
+  success "${var_name} = true persisted to terraform.tfvars"
+
+  local NOMAD01_IP; NOMAD01_IP=$(getNomad01IP)
+  doing "Applying Layer 1..."
+  if [ -n "$NOMAD01_IP" ]; then
+    tf apply -auto-approve -var "nomad_address=http://${NOMAD01_IP}:4646" || return 1
   else
-    info "  Traefik HA: disabled"
-  fi
-  echo
-
-  # Remove existing HA lines from tfvars
-  sed -i.bak '/^enable_dns_ha_vip/d; /^dns_ha_vip/d; /^dns_ha_vrrp/d; /^nomad_traefik_ha/d' "$TFVARS"
-  rm -f "$TFVARS.bak"
-
-  # Write HA settings
-  if [ "$dns_ha_enabled" = "true" ] && [ -n "$dns_ha_vip" ]; then
-    cat >> "$TFVARS" <<EOF
-
-# DNS HA (keepalived VIP)
-enable_dns_ha_vip      = true
-dns_ha_vip_address     = "${dns_ha_vip}"
-dns_ha_vrrp_router_id  = ${dns_ha_router_id}
-dns_ha_vrrp_password   = "${dns_ha_password}"
-EOF
+    tf apply -auto-approve || return 1
   fi
 
-  if [ "$traefik_ha_enabled" = "true" ] && [ -n "$traefik_ha_vip" ]; then
-    cat >> "$TFVARS" <<EOF
-
-# Traefik HA (keepalived VIP)
-nomad_traefik_ha_enabled        = true
-nomad_traefik_ha_vip            = "${traefik_ha_vip}"
-nomad_traefik_ha_vrrp_router_id = ${traefik_ha_router_id}
-nomad_traefik_ha_vrrp_password  = "${traefik_ha_password}"
-EOF
-  fi
-
-  success "HA settings written to terraform.tfvars"
-
-  # Get nomad address for apply
-  local NOMAD01_IP
-  NOMAD01_IP=$(getNomad01IP)
-  if [ -z "$NOMAD01_IP" ]; then
-    error "Cannot determine nomad01 IP — bootstrap may not have run yet"
-    return 1
-  fi
-
-  doing "Applying HA configuration (Layer 1)..."
-  tf apply -auto-approve -var "nomad_address=http://${NOMAD01_IP}:4646"
-  success "HA configuration applied"
-
-  # Update Layer 2 tfvars with VIP addresses for DNS records
-  local SERVICES_TFVARS="${SCRIPT_DIR}/terraform/services/terraform.tfvars"
-  if [ -f "$SERVICES_TFVARS" ]; then
-    sed -i.bak "s|^traefik_ha_vip.*|traefik_ha_vip = \"${traefik_ha_vip}\"|" "$SERVICES_TFVARS"
-    sed -i.bak "s|^dns_ha_vip.*|dns_ha_vip     = \"${dns_ha_vip}\"|" "$SERVICES_TFVARS"
-    rm -f "$SERVICES_TFVARS.bak"
-
-    doing "Updating DNS records with VIP addresses (Layer 2)..."
-    tf-services apply -auto-approve
-    success "DNS records updated with HA VIPs"
-  fi
+  ensurePoolMembership "$PROXMOX_HOST" || warn "Pool membership incomplete — see above"
+  return 0
 }
 
-# Enable a service toggle and apply Layer 2
 function enableService() {
   local service_name="$1"
   local var_name="deploy_${service_name}"
@@ -914,17 +874,17 @@ EOF
   fi
 
   if [ "$TEMPLATES_EXIST" = "true" ]; then
-    info "Skipping Packer build — templates already exist (9001, 9002)"
+    info "Skipping Packer build — templates already exist (9801, 9802)"
   else
     doing "Phase 1: Building Packer templates..."
     pressAnyKey
     docker compose build packer >/dev/null 2>&1
-    docker compose run --rm -it packer init .
+    docker compose run --rm "${DC_TTY[@]}" packer init .
 
     # Build base Ubuntu (REQUIRED — Docker/Nomad templates clone from it)
     if ! sshRun "$REMOTE_USER" "$PROXMOX_HOST" "qm config $VMID_BASE_TEMPLATE" &>/dev/null; then
       doing "Building base Ubuntu template (required)..."
-      docker compose run --rm -it packer build -only='base-ubuntu.*' . || {
+      docker compose run --rm "${DC_TTY[@]}" packer build -only='base-ubuntu.*' . || {
         error "Base Ubuntu template build failed — cannot continue"
         return 1
       }
@@ -937,19 +897,19 @@ EOF
     # Failures here don't block the rest of the deploy.
     if ! sshRun "$REMOTE_USER" "$PROXMOX_HOST" "qm config 9997" &>/dev/null; then
       doing "Building base Debian template (best-effort)..."
-      docker compose run --rm -it packer build -only='base-debian.*' . || warn "Debian base build failed — continuing"
+      docker compose run --rm "${DC_TTY[@]}" packer build -only='base-debian.*' . || warn "Debian base build failed — continuing"
     else
       info "Base Debian template 9997 already exists — skipping"
     fi
     if ! sshRun "$REMOTE_USER" "$PROXMOX_HOST" "qm config 9998" &>/dev/null; then
       doing "Building base Fedora template (best-effort)..."
-      docker compose run --rm -it packer build -only='base-fedora.*' . || warn "Fedora base build failed — continuing"
+      docker compose run --rm "${DC_TTY[@]}" packer build -only='base-fedora.*' . || warn "Fedora base build failed — continuing"
     else
       info "Base Fedora template 9998 already exists — skipping"
     fi
 
     # Build Docker + Nomad templates (REQUIRED — clone from Ubuntu base)
-    docker compose run --rm -it packer build -only='ubuntu-docker.*' -only='ubuntu-nomad.*' . || {
+    docker compose run --rm "${DC_TTY[@]}" packer build -only='ubuntu-docker.*' -only='ubuntu-nomad.*' . || {
       error "Docker/Nomad template build failed — cannot continue"
       return 1
     }
@@ -1067,6 +1027,15 @@ EOF
   # HA: peers (nomad02/03) come up sealed. Unseal them so they can
   # join the Raft cluster as voters.
   unsealAllVaults http || warn "Some Vault peers still sealed — see above"
+
+  # Unsealed is not the same as ready. Terraform's Vault provider calls
+  # auth/token/lookup-self before anything else, and that 500s with "local
+  # node not active but active cluster node not found" until Raft has elected
+  # a leader. Gate on an ACTIVE node, not just an unsealed one.
+  waitForVaultActive http "$NOMAD01_IP" || {
+    error "Phase 3 failed: Vault has no active node, so Layer 2 cannot authenticate"
+    return 1
+  }
   success "Phase 3 complete: Vault initialized + Raft peers unsealed"
 
   # ============================================
@@ -1091,7 +1060,7 @@ EOF
   # written first, THEN Layer 1 can deploy the DNS LXCs, THEN Layer 2
   # can push DNS records into them.
   doing "Initializing Terraform Layer 2..."
-  tf-services init
+  tf-services init || { error "Phase 4 failed: Layer 2 terraform init"; return 1; }
 
   # Step 1: only the Vault scaffolding + service secrets. Use -target so
   # null_resource.pihole_dns_records (which SSHes to the not-yet-existent
@@ -1125,13 +1094,27 @@ EOF
 
   # Step 3: full Layer 2 — Traefik, DNS records, everything else
   doing "Layer 2 (step 2/2): Traefik, DNS records, all remaining resources..."
-  tf-services apply -auto-approve
+  tf-services apply -auto-approve || {
+    error "Phase 4 failed: Layer 2 (step 2/2)"
+    info  "  Nothing downstream of this is trustworthy — fix the error above and re-run."
+    return 1
+  }
   success "Layer 2 complete: Vault configured, Traefik deployed, DNS records pushed"
 
   # Final Layer 1 full apply: Vault TLS redeploy + any module.kasm if enabled.
   # No -target this time so any other Layer 1 resources catch up.
   doing "Enabling Vault TLS (Layer 1 full apply)..."
-  tf apply -auto-approve -var "nomad_address=http://${NOMAD01_IP}:4646"
+  # vault_tls_enabled is passed explicitly, not inferred. Layer 2 has just
+  # pushed the listener cert to /var/lib/vault-tls on every Nomad VM, so this
+  # is the first moment a TLS listener can actually come up. initAndUnsealVault
+  # below re-probes the scheme and persists both the https address and
+  # vault_tls_enabled=true into vault.auto.tfvars, so later applies agree.
+  tf apply -auto-approve \
+    -var "nomad_address=http://${NOMAD01_IP}:4646" \
+    -var "vault_tls_enabled=true" || {
+    error "Enabling Vault TLS failed — Vault stays on HTTP and Layer 2 will disagree"
+    return 1
+  }
 
   # Vault seals on TLS redeploy — wait for it to come up, then unseal.
   # Both phases must succeed for downstream services (Authentik, Samba,
@@ -1216,6 +1199,15 @@ EOF
   # healthy quorum.
   unsealAllVaults https || warn "Some Vault peers still sealed — see above"
 
+  # Same gate again after the TLS flip. This is the one that bit: Vault
+  # restarted with TLS, all three peers reported unsealed, and the re-apply
+  # below started during the leader election, so every vault_policy resource
+  # failed its token lookup.
+  waitForVaultActive https "$NOMAD01_IP" || {
+    error "Vault has no active node after the TLS flip — skipping the Layer 2 re-apply"
+    return 1
+  }
+
   # Update credentials and Layer 2 tfvars with HTTPS address
   local tmp; tmp=$(mktemp)
   jq --arg addr "https://${NOMAD01_IP}:8200" '.vault_address = $addr' "$VAULT_CREDENTIALS_FILE" > "$tmp" && mv "$tmp" "$VAULT_CREDENTIALS_FILE"
@@ -1257,7 +1249,12 @@ EOF
 
   # Re-apply Layer 2 with HTTPS Vault address + DNS records + Authentik job
   doing "Re-applying Layer 2 (HTTPS + DNS records + Authentik)..."
-  tf-services apply -auto-approve
+  tf-services apply -auto-approve || {
+    error "The Layer 2 HTTPS re-apply failed"
+    info  "  This is the step that silently failed before: the deploy carried on"
+    info  "  and still printed \"Deployment complete!\" over a broken Vault config."
+    return 1
+  }
 
   # Authentik phase 2: wait for healthy, then configure apps/providers
   doing "Waiting for Authentik to start..."
@@ -1280,7 +1277,11 @@ EOF
   rm -f "$SERVICES_TFVARS.bak"
 
   doing "Configuring Authentik applications and providers..."
-  tf-services apply -auto-approve
+  tf-services apply -auto-approve || {
+    error "Authentik app/provider configuration failed"
+    info  "  SSO will not work until this applies cleanly."
+    return 1
+  }
   success "Authentik configured"
 
   # Sync akadmin password — the bootstrap password only applies on first DB init.
@@ -1314,8 +1315,29 @@ EOF
   ensurePoolMembership "$PROXMOX_HOST" || warn "Pool membership incomplete — see above"
   configureBackupJob  "$PROXMOX_HOST" || warn "Backup job not configured — see above"
 
+  # Two gates before claiming success. Both exist because this deploy has
+  # printed "Deployment complete!" over a broken stack: Vault had re-sealed
+  # after its post-flip unseal, and every job whose templates read from Vault
+  # was registered with zero running allocations.
+  #
+  # Order matters — unseal first, because healStuckJobs re-registers jobs whose
+  # templates need Vault to answer.
   echo
-  success "Deployment complete!"
+  # Track these, do not just warn. The run that prompted this printed both
+  # "Vault is still sealed" and "Re-apply failed for: authentik docs" and then
+  # "Deployment complete!" anyway, which is the exact thing the comment above
+  # says these gates exist to prevent.
+  local _deploy_degraded=0
+  verifyVaultUnsealed https || { warn "Vault not fully unsealed — jobs reading from Vault will fail"; _deploy_degraded=1; }
+  healStuckJobs "$NOMAD01_IP" || { warn "Some jobs could not be recovered — see above"; _deploy_degraded=1; }
+
+  echo
+  if [ "$_deploy_degraded" -ne 0 ]; then
+    error "Deployment finished DEGRADED — the failures above are real, not cosmetic"
+    info  "  The endpoints below exist but at least one service is not running."
+  else
+    success "Deployment complete!"
+  fi
   echo
   info "Services:"
   info "  Vault:     https://${NOMAD01_IP}:8200"
@@ -1324,6 +1346,9 @@ EOF
   info "  Authentik: https://${NOMAD01_IP}:9443"
   echo
   info "To revert PVE DNS to your bootstrap network DNS (e.g. before purge): ./setup.sh --dev → d13"
+
+  [ "$_deploy_degraded" -ne 0 ] && return 1
+  return 0
   echo
 }
 
@@ -1348,8 +1373,15 @@ function detectBootstrapChanges() {
   # --- HA settings ---
   local bs_dns_ha; bs_dns_ha=$(yamlGet ha_dns_enabled 2>/dev/null || echo "false")
   local bs_traefik_ha; bs_traefik_ha=$(yamlGet ha_traefik_enabled 2>/dev/null || echo "false")
-  local tf_dns_ha; tf_dns_ha=$(grep -c "^enable_dns_ha_vip.*=.*true" "$SCRIPT_DIR/terraform/terraform.tfvars" 2>/dev/null || echo "0")
-  local tf_traefik_ha; tf_traefik_ha=$(grep -c "^nomad_traefik_ha_enabled.*=.*true" "$SCRIPT_DIR/terraform/terraform.tfvars" 2>/dev/null || echo "0")
+  # grep -q, not grep -c. `$(grep -c ... || echo "0")` captures BOTH grep's own
+  # "0" and the fallback "0" when there is no match, because grep -c prints 0 and
+  # still exits 1 — so the variable held the two-line string "0\n0", never
+  # compared equal to "0", and the detector reported "Disable DNS HA" on every
+  # single run even though bootstrap.yml and tfvars agreed that DNS HA was off.
+  # The Traefik line hid the same bug: its grep matches, so the || never fired.
+  local tf_dns_ha=0 tf_traefik_ha=0
+  grep -q "^enable_dns_ha_vip.*=.*true"        "$SCRIPT_DIR/terraform/terraform.tfvars" 2>/dev/null && tf_dns_ha=1
+  grep -q "^nomad_traefik_ha_enabled.*=.*true" "$SCRIPT_DIR/terraform/terraform.tfvars" 2>/dev/null && tf_traefik_ha=1
 
   if [ "$bs_dns_ha" = "true" ] && [ "$tf_dns_ha" = "0" ]; then
     changes+=("Enable DNS HA (VIP: $(yamlGet ha_dns_vip 2>/dev/null))")
@@ -1395,8 +1427,24 @@ function applyConfigChanges() {
   info "Applying configuration changes from bootstrap.yml..."
   echo
 
-  # Apply HA changes (reuses existing toggleHA logic)
-  toggleHA
+  # Regenerate every bootstrap-derived file, then apply. This replaces the old
+  # toggleHA() call, which hand-rolled a second copy of the HA tfvars emission
+  # that lib/bootstrap.sh:1105 already does from the same bootstrap.yml keys —
+  # two implementations of one rule, free to drift. refreshGeneratedConfigs also
+  # picks up every OTHER bootstrap.yml change, not just the HA block.
+  refreshGeneratedConfigs || { error "Could not regenerate tfvars from bootstrap.yml"; return 1; }
+
+  local NOMAD01_IP; NOMAD01_IP=$(getNomad01IP)
+  if [ -z "$NOMAD01_IP" ]; then
+    error "Cannot determine nomad01 IP — bootstrap may not have run yet"
+    return 1
+  fi
+  doing "Applying configuration (Layer 1)..."
+  tf apply -auto-approve -var "nomad_address=http://${NOMAD01_IP}:4646"
+  if [ -f "${SCRIPT_DIR}/terraform/services/terraform.tfvars" ]; then
+    doing "Applying configuration (Layer 2)..."
+    tf-services apply -auto-approve
+  fi
 
   # Update Layer 2 profile settings
   local SERVICES_TFVARS="${SCRIPT_DIR}/terraform/services/terraform.tfvars"
@@ -1426,11 +1474,10 @@ function showMenu() {
   echo
   echo -e "  ${C_BOLD}Setup${C_RESET}"
   echo "    1) Deploy all services"
-  echo "    2) Enable HA (keepalived VIPs)"
   echo
   echo -e "  ${C_BOLD}Optional Services${C_RESET}"
   echo "    3) Kasm Workspaces"
-  echo "    4) Samba AD + LDAP Account Manager"
+  echo "    4) Samba AD + SAMADCON console"
   echo "    5) Uptime Kuma (monitoring)"
   echo "    6) Netbox (inventory management)"
   echo "    8) Tailscale subnet routers"
@@ -1466,6 +1513,14 @@ function showMenu() {
     echo "  d19) Deploy Forgejo Actions runner (CI executor)"
     echo "  d20) Deploy Pulse monitoring (Layer 1 mints RO PVE token → Vault, then Layer 2 job)"
     echo "  d21) Deploy build-runner VM (Forgejo Actions, label build-large, host Docker)"
+  echo "  d22) Rebuild ALL base templates (99xx) at the PINNED versions"
+  echo "  d23) Rebuild one base template          - d23 ubuntu | debian | fedora"
+  echo "  d25) Build base templates at the LATEST published versions (asks upstream)"
+  echo "       - builds below the pins (9996 down); the pinned bases are untouched"
+  echo "  d26) Build one base template at its LATEST version"
+  echo "  d27) Retire trial base templates        - d27 ubuntu | debian | fedora"
+  echo "  d28) Reap orphaned CSI mounts           - frees volumes stuck on purged allocs"
+  echo "  d24) Bootstrap only                     - keys, API token, tfvars/pkrvars; no deploy"
   fi
   echo
 }
@@ -1493,11 +1548,10 @@ while true; do
 
   case $choice in
     1)  deployAll;;
-    2)  toggleHA;;
 
     # Optional services
-    3)  ensureBootstrapComplete && refreshGeneratedConfigs && tf apply -auto-approve -var "deploy_kasm=true";;
-    4)  enableService "samba_ad" && enableService "lam";;
+    3)  enableLayer1Service "kasm";;
+    4)  enableService "samba_ad" && enableService "samadcon";;
     5)  enableService "uptime_kuma";;
     6)  enableService "netbox";;
     8)  enableService "tailscale";;
@@ -1509,7 +1563,9 @@ while true; do
 
     # Developer tools
     d1|D1)   if [ "$DEV_MODE" = true ]; then docker compose build packer >/dev/null 2>&1 && docker compose run --rm -it packer init . && docker compose run --rm -it packer build -only='base-ubuntu.*' . && (docker compose run --rm -it packer build -only='base-debian.*' . || warn "Debian base build failed") && (docker compose run --rm -it packer build -only='base-fedora.*' . || warn "Fedora base build failed"); else error "Invalid option"; fi;;
-    d2|D2)   if [ "$DEV_MODE" = true ]; then docker compose build packer >/dev/null 2>&1 && docker compose run --rm -it packer init . && docker compose run --rm -it packer build -only='ubuntu-docker.*' -only='ubuntu-nomad.*' .; else error "Invalid option"; fi;;
+    # DC_TTY, not a hardcoded -it: docker refuses "the input device is not a
+    # TTY" when this option is driven from a pipe or a CI step.
+    d2|D2)   if [ "$DEV_MODE" = true ]; then docker compose build packer >/dev/null 2>&1 && docker compose run --rm "${DC_TTY[@]}" packer init . && docker compose run --rm "${DC_TTY[@]}" packer build -only='ubuntu-docker.*' -only='ubuntu-nomad.*' .; else error "Invalid option"; fi;;
     d3|D3)   if [ "$DEV_MODE" = true ]; then resetProxmoxCredentials;                                      else error "Invalid option"; fi;;
     d4|D4)   if [ "$DEV_MODE" = true ]; then ensureBootstrapComplete && tf apply -auto-approve;             else error "Invalid option"; fi;;
     d5|D5)   if [ "$DEV_MODE" = true ]; then ensureBootstrapComplete && refreshLayer2Configs && tf-services apply -auto-approve; else error "Invalid option"; fi;;
@@ -1529,6 +1585,42 @@ while true; do
     d19|D19) if [ "$DEV_MODE" = true ]; then enableService "forgejo_runner";                                     else error "Invalid option"; fi;;
     d20|D20) if [ "$DEV_MODE" = true ]; then deployPulse;                                                      else error "Invalid option"; fi;;
     d21|D21) if [ "$DEV_MODE" = true ]; then deployBuilder;                                                    else error "Invalid option"; fi;;
+    d22|D22) if [ "$DEV_MODE" = true ]; then rebuildBaseTemplates;                                  else error "Invalid option"; fi;;
+    d23|D23) if [ "$DEV_MODE" = true ]; then
+               read -rp "$(question "  Which base? [ubuntu|debian|fedora]: ")" _which
+               rebuildBaseTemplates "$_which"
+             else error "Invalid option"; fi;;
+    # Bootstrap without deploying. The purge removes .bootstrap-complete and the
+    # nodes' authorized_keys, which blocks every other dev option — and until now
+    # the only way back was a full option-1 deploy. runBootstrap re-pushes the SSH
+    # keys, recreates the API token, regenerates service-passwords.json, tfvars and
+    # pkrvars, and writes the marker. It touches no guests.
+    d24|D24) if [ "$DEV_MODE" = true ]; then runBootstrap; else error "Invalid option"; fi;;
+
+    # d22/d23 build the versions pinned in packer/variables.pkr.hcl. d25/d26 ask
+    # each publisher what is current and build that instead, overriding the pins
+    # for one run; the pin lines to commit are printed afterwards.
+    d25|D25) if [ "$DEV_MODE" = true ]; then buildLatestBaseTemplates;                               else error "Invalid option"; fi;;
+    d26|D26) if [ "$DEV_MODE" = true ]; then
+               read -rp "$(question "  Which base? [ubuntu|debian|fedora]: ")" _which
+               buildLatestBaseTemplates "$_which"
+             else error "Invalid option"; fi;;
+
+    # Destroy a trial base template through the project. Without this the only
+    # way to free a trial slot was a hand-run qm destroy, which leaves no
+    # dependant check and no record. Refuses the pinned VMIDs outright.
+    d28|D28) if [ "$DEV_MODE" = true ]; then
+               ensureClusterContext >/dev/null 2>&1 || true
+               reapOrphanedCSIMounts "$(getNomad01IP)"
+             else error "Invalid option"; fi;;
+
+    d27|D27) if [ "$DEV_MODE" = true ]; then
+               read -rp "$(question "  Which base? [ubuntu|debian|fedora|all]: ")" _which
+               case "$_which" in
+                 all|ALL|"") retireBaseTrial ;;
+                 *)          retireBaseTrial "$_which" ;;
+               esac
+             else error "Invalid option"; fi;;
 
     # Config change apply
     \*) if [ "$CONFIG_CHANGES_DETECTED" = "true" ]; then applyConfigChanges; else error "No changes detected"; fi;;

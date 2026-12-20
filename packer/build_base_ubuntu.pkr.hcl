@@ -187,6 +187,8 @@ CLOUD_INIT
         "${var.snippet_storage}" \
         "${var.dns_server}" \
         "${var.dns_postfix}" \
+        "${var.ubuntu_image_url}" \
+        "${var.ubuntu_version}" \
         <<'REMOTE_SCRIPT'
       set -euo pipefail
 
@@ -199,6 +201,8 @@ CLOUD_INIT
       SNIPPET_STORE="$${7:-local}"
       DNS_SERVER="$${8:-}"
       DNS_SEARCH="$${9:-}"
+      IMAGE_URL="$${10:-}"
+      DISTRO_VERSION="$${11:-}"
       IMAGE="/tmp/noble-server-cloudimg-amd64.img"
 
       echo "[+] Checking for existing VM $VMID..."
@@ -258,7 +262,45 @@ CLOUD_INIT
       qm set "$VMID" --cicustom "vendor=$SNIPPET_STORE:snippets/cloud-init-agent.yaml"
 
       echo "[+] Cleaning up image..."
+      # Checksum while the image still exists: the stamping block below
+      # records it, and sha256sum on an already-removed file exits 1, which
+      # set -e turns into a failed build after all the real work succeeded.
+      IMG_SHA=$(sha256sum "$IMAGE" 2>/dev/null | cut -d" " -f1 || true)
       rm -f "$IMAGE"
+
+      # Stamp provenance into the name and notes BEFORE converting, so the
+      # template is self-describing and nobody has to clone it to identify it.
+      #
+      # Provenance comes from the publisher's own build-info.txt, which sits
+      # beside the image and carries the build serial. The image's
+      # Last-Modified header is NOT used: cloud-images.ubuntu.com serves the
+      # file directly today, but any mirror or redirect in front of it reports
+      # its own sync time, which stamps a confidently wrong release date.
+      echo "[+] Probing publisher provenance..."
+      IMG_BUILD=$(curl -sf --max-time 20 "$${IMAGE_URL%/*}/unpacked/build-info.txt" 2>/dev/null \
+                  | sed -n 's/^serial=//p' | head -1 | tr -d '\r')
+      case "$IMG_BUILD" in
+        [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*)
+          REL_ISO="$${IMG_BUILD:0:4}-$${IMG_BUILD:4:2}-$${IMG_BUILD:6:2}" ;;
+        *) REL_ISO="unknown" ;;
+      esac
+
+      qm set "$VMID" --name "ubuntu-$DISTRO_VERSION-base"
+      qm set "$VMID" --description "$(printf '%s\n' \
+        "# Ubuntu $DISTRO_VERSION base template" \
+        "" \
+        "| | |" \
+        "|---|---|" \
+        "| Distro | Ubuntu |" \
+        "| Version | $DISTRO_VERSION |" \
+        "| Image build | $${IMG_BUILD:-unknown} |" \
+        "| Image released | $${REL_ISO:-unknown} |" \
+        "| Built | $(date -u +%Y-%m-%dT%H:%M:%SZ) |" \
+        "| Source | $IMAGE_URL |" \
+        "| SHA256 | $${IMG_SHA:-unknown} |" \
+        "" \
+        "Built by packer/build_base_ubuntu.pkr.hcl. Parent of the 98xx server templates." \
+        )"
 
       echo "[+] Converting to template..."
       qm template "$VMID"

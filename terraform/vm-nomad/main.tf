@@ -71,7 +71,7 @@ resource "proxmox_virtual_environment_vm" "nomad" {
   tags      = ["terraform", "infra", "vm", "nomad"]
 
   clone {
-    vm_id     = 9002  # nomad-template (on primary node)
+    vm_id     = var.template_vmid
     node_name = var.template_node
   }
 

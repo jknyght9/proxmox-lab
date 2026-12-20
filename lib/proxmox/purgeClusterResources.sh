@@ -51,8 +51,8 @@ function purgeClusterResources() {
   # NOTE: Only includes project-generated templates, NOT base cloud-init images
   # (9997-9999 are user-provided base images that Packer clones from)
   local TEMPLATE_VMIDS=(
-    9001              # docker-template
-    9002              # nomad-template
+    9801              # docker-template (98xx = server templates)
+    9802              # nomad-template
   )
 
   # Collect findings
@@ -169,7 +169,7 @@ function purgeClusterResources() {
     if [ "$INCLUDE_TEMPLATES" = true ]; then
       do_purge_templates=true
     elif [ "$AUTO_PURGE" != true ]; then
-      read -rp "$(question "Also remove Packer templates (9001, 9002)? These take time to rebuild. [y/N]: ")" confirm_templates
+      read -rp "$(question "Also remove server templates (9801, 9802)? These take time to rebuild. [y/N]: ")" confirm_templates
       [[ "$confirm_templates" =~ ^[Yy]$ ]] && do_purge_templates=true
     fi
   fi

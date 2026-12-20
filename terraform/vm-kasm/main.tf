@@ -47,7 +47,7 @@ resource "proxmox_virtual_environment_vm" "kasm" {
   tags      = ["terraform", "infra", "vm", "kasm"]
 
   clone {
-    vm_id     = 9001 # docker-template
+    vm_id     = var.template_vmid
     node_name = var.template_node
   }
 
@@ -56,8 +56,9 @@ resource "proxmox_virtual_environment_vm" "kasm" {
   }
 
   cpu {
-    sockets = 1
+    sockets = each.value.sockets
     cores   = each.value.cores
+    type    = each.value.cpu_type
   }
 
   memory {

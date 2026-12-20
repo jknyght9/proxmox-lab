@@ -55,13 +55,28 @@ $EDITOR bootstrap.yml
 ### Setup Menu Options
 ```
  1) Deploy all services           - Full deploy: Nomad, Vault, DNS, Traefik, Authentik
- 2) Enable HA (keepalived VIPs)   - Toggle HA from bootstrap.yml settings
 ```
+
+**HA is not a menu option.** Both keepalived VIPs are part of the normal deploy,
+driven entirely by `bootstrap.yml`:
+
+| bootstrap.yml block | What it brings up | Wired by |
+|---|---|---|
+| `ha_dns_*` | Pi-hole VIP | `terraform/main.tf:137` -> `lxc-pihole` |
+| `ha_traefik_*` | Traefik VIP on the Nomad VMs | `terraform/main.tf:45` -> `vm-nomad` |
+
+`lib/bootstrap.sh` emits the matching tfvars, so option 1 configures both. To
+change HA after a deploy, edit `bootstrap.yml` and re-run option 1 (or take the
+`*) Apply configuration changes` path the menu offers when it detects a diff).
+
+The old `2) Enable HA` option was removed: it re-implemented the same tfvars
+emission `lib/bootstrap.sh` already performs from the same keys — two copies of
+one rule, free to drift.
 
 ### Optional Services
 ```
  3) Kasm Workspaces               - Remote desktop platform
- 4) Samba AD + LAM                - Active Directory + LDAP Account Manager
+ 4) Samba AD + SAMADCON           - Active Directory + web console (users, groups, GPOs)
  5) Uptime Kuma                   - Service health monitoring
  6) Netbox                        - Inventory management (DCIM/IPAM)
  8) Tailscale subnet routers      - Reach lab IPs from the tailnet
@@ -90,6 +105,13 @@ $EDITOR bootstrap.yml
  d9) Deploy Traefik only          - Targeted Layer 2
 d10) Deploy Authentik only        - Targeted Layer 2 (two-phase)
 d11) Rebuild DNS records          - Targeted Layer 2
+d22) Rebuild ALL base templates   - 99xx, forced, at the PINNED versions
+d23) Rebuild one base template    - prompts for ubuntu | debian | fedora
+d24) Bootstrap only               - keys, API token, tfvars/pkrvars; no deploy
+d25) Build ALL base templates at the LATEST published versions (asks upstream;
+     builds into free slots below the pins — the pinned bases are untouched)
+d26) Build one base template at its LATEST version
+d27) Retire trial base templates  - destroys a 99xx TRIAL slot; refuses the pins
 ```
 
 **Note:** To change network/HA/DNS settings, edit `bootstrap.yml` and re-run option 1
@@ -112,8 +134,8 @@ docker compose run terraform <command>
 docker compose run packer init .
 docker compose run packer validate .
 docker compose run packer build -only='base-ubuntu.*' .   # Base Ubuntu cloud image (VMID 9999)
-docker compose run packer build -only='ubuntu-docker.*' .  # Docker template (VMID 9001)
-docker compose run packer build -only='ubuntu-nomad.*' .   # Nomad template (VMID 9002)
+docker compose run packer build -only='ubuntu-docker.*' .  # Docker template (VMID 9801)
+docker compose run packer build -only='ubuntu-nomad.*' .   # Nomad template (VMID 9802)
 ```
 
 ### Terraform (from project root)
@@ -156,8 +178,8 @@ Modules called from `main.tf`:
 
 ### Packer Templates (packer/)
 - **build_base_ubuntu.pkr.hcl** - Base Ubuntu 24.04 cloud image template (VMID 9999) — downloads cloud image, imports via qm, converts to template
-- **build_docker.pkr.hcl** - Docker template: clones 9999 + Docker + GlusterFS + acme.sh (VMID 9001)
-- **build_nomad.pkr.hcl** - Nomad template: clones 9999 + Nomad + Consul (VMID 9002)
+- **build_docker.pkr.hcl** - Docker template: clones the Ubuntu base + Docker + GlusterFS + acme.sh (VMID 9801)
+- **build_nomad.pkr.hcl** - Nomad template: clones the Ubuntu base + Nomad + Consul (VMID 9802)
 - **sources_linux_docker.pkr.hcl** - Docker VM source configuration
 - **sources_linux_nomad.pkr.hcl** - Nomad VM source configuration
 - **dev/** - Development templates (Windows, Kasm)
@@ -170,7 +192,9 @@ Rendered by `nomad_job` resources in `terraform/services/nomad-jobs.tf`:
 - **authentik.nomad.hcl.tpl** — Authentik identity provider (SSO, OIDC, SAML, LDAP)
 - **authentik-ldap-outpost.nomad.hcl.tpl** — Authentik LDAP outpost (Kasm credential passthrough)
 - **samba-ad.nomad.hcl.tpl** — Samba AD Domain Controllers (DC01 on nomad01, DC02 on nomad02)
-- **lam.nomad.hcl.tpl** — LDAP Account Manager (web UI for AD)
+- **samadcon.nomad.hcl.tpl** — Samba AD console: users, groups, GPO editor. Replaced LAM
+  2026-12-17. Per-admin Kerberos, no service account, so no Vault role. The only
+  job here on Nomad bridge networking (the image hardcodes 8000/8080/8443).
 - **uptime-kuma.nomad.hcl.tpl** — Uptime Kuma service health monitoring (port 3001)
 - **netbox.nomad.hcl.tpl** — Netbox DCIM/IPAM (postgres + redis + server + worker + housekeeping)
 - **docs.nomad.hcl.tpl** — MkDocs documentation site
@@ -290,7 +314,12 @@ auto-discovers the cluster and generates all downstream config.
 ### Runtime State (generated during deploy)
 - `hosts.json` - Deployed host IPs for DNS record generation
 - `crypto/vault-credentials.json` - Vault unseal key, root token, and Nomad integration token
-- `crypto/service-passwords.json` - Auto-generated service passwords
+- `crypto/service-passwords.json` - The two Packer build passwords only
+  (`packer_root_password`, `template_password`), emitted into
+  `packer.auto.pkrvars.hcl`. They live outside Vault because the templates
+  are built before Vault exists. **Every other service credential is owned by
+  `terraform/services/vault-secrets.tf` and lives in Vault KV** — do not add a
+  second copy here, it diverges silently and hands the operator a dead password.
 
 ### SSH Keys (generated by option 1)
 - `crypto/labenterpriseadmin` / `.pub` - Proxmox node administration only
@@ -321,11 +350,113 @@ The `bootstrap_dns` variable specifies which DNS server containers use during in
 | 910-912 | Main DNS cluster (dns-01, dns-02, dns-03) |
 | 930 | Kasm Workspaces |
 | 935 | Build runner (Forgejo Actions, `deploy_builder`) |
-| 9001 | Docker template (Packer, clones 9999) |
-| 9002 | Nomad template (Packer, clones 9999) |
-| 9997 | Debian 13 Trixie base template (Packer, manual build only — not used by deployAll; Trixie so PBS clones get v4.x) |
-| 9998 | Fedora Cloud 42 base template (Packer, manual build only — not used by deployAll) |
-| 9999 | Ubuntu 24.04 base template (Packer) |
+| 9701 | Workstation templates (97xx band — win10gold) |
+| 9801 | Docker server template (Packer, clones the Ubuntu base) |
+| 9802 | Nomad server template (Packer, clones the Ubuntu base) |
+| 9900-9996 | Trial builds of the newest upstream release, allocated downward from 9996 by `d25`/`d26` (9996 ubuntu, 9995 fedora, 9994 debian, then 9993/9992/9991, ...) |
+| 9997 | `debian-<ver>-base` — PINNED (Packer, manual build only — not used by deployAll) |
+| 9998 | `fedora-<ver>-base` — PINNED (Packer, manual build only — not used by deployAll) |
+| 9999 | `ubuntu-<ver>-base` — PINNED (Packer, parent of the 98xx server templates) |
+
+**Base template naming and notes.** A 99xx template is named
+`<distro>-<version>-base` — no datestamp, so the name is stable across
+rebuilds. Provenance goes in the VM's **notes** instead, written by the build
+before `qm template`:
+
+| field | source |
+|---|---|
+| Distro, Version | `var.<distro>_version` (cannot be read from the image without mounting it, which is not portable across storage backends) |
+| Image build | the publisher's own build id: Ubuntu's `build-info.txt` serial, Debian's per-image `.json` sidecar (`info.version`), Fedora's compose id from the filename |
+| Image released | derived from that build id (Ubuntu/Debian), or `Last-Modified` from `dl.fedoraproject.org` |
+| Built | build timestamp |
+| Source | the exact image URL used |
+| SHA256 | `sha256sum` of the downloaded image |
+
+**Do not read the release date from the image's `Last-Modified` header.** Only
+`cloud-images.ubuntu.com` serves its image directly. `cloud.debian.org/...latest/`
+and `download.fedoraproject.org` are mirrors and a redirector, and both report
+their own sync time — that stamped our build date (2026-12-11) on a Debian image
+published 2026-12-09 and a Fedora image published 2026-04-22. Each build now
+probes the publisher's own metadata instead, and records `unknown` rather than a
+plausible wrong date.
+
+So `qm config <vmid>` identifies a template completely. Reading it needs no
+clone — a clone boots to a serial-console login and tells you nothing, because
+`vga: serial0` means there is no scrollback to replay.
+
+To identify a template built before this stamping existed, map its base
+snapshot read-only rather than cloning:
+
+```bash
+rbd map <pool>/base-<vmid>-disk-0@__base__ --read-only   # then mount ro and read /etc/os-release
+```
+
+Fedora Cloud puts its root on a **btrfs** subvolume (p1 BIOS boot, p2 ESP,
+p3 ext4 /boot, p4 btrfs), so mounting p1 finds nothing.
+
+**VMID bands.** `9xxx` is templates. Within it: `99xx` base cloud images (the
+parents of everything else), `98xx` server templates, `97xx` workstation
+templates.
+
+Inside `99xx` the three PINNED bases sit at the top (9997-9999) and never move,
+because the 98xx server templates clone from `VMID_BASE_UBUNTU`. A build of the
+newest upstream release is allocated below them, so trying a new release never
+destroys the baseline a deploy depends on — the two coexist and you can clone
+either.
+
+The band is laid out in **generations** of one slot per distro, each distro
+always in the same column, ordered so **ascending VMID reads alphabetically**
+(PVE's default sort):
+
+```
+gen 0   9999 ubuntu-<pin>    9998 fedora-<pin>    9997 debian-<pin>
+gen 1   9996 ubuntu-<new>    9995 fedora-<new>    9994 debian-<new>
+gen 2   9993 ubuntu-...      9992 fedora-...      9991 debian-...
+```
+
+Generation 0 IS `VMID_BASE_{UBUNTU,FEDORA,DEBIAN}`, so the pins are the same
+formula; `_allocateLatestVmid` never hands out generation 0. Rank comes from
+`BASE_BUILDS` sorted in reverse, so the column order follows that list rather
+than a hardcoded table.
+
+Repeating `d25` for the same distro REUSES that distro's column (it matches
+`<distro>-*-base` there), rather than walking a VMID further down the band each
+time.
+
+**Retiring a trial** is `d27` / `retireBaseTrial [distro ...]`. It destroys only
+generation 1+ slots, refuses the pinned VMIDs outright, and refuses any template
+that is the parent of a linked clone. That dependant check reads the config tree
+for `base-<vmid>-disk` references rather than `rbd children`, so it works on any
+storage backend, not only Ceph. Do not free a trial slot with a hand-run
+`qm destroy`: it skips both guards and leaves no record. It falls to the next generation only if its column is taken by something
+that is not one of its own templates. Promotion is a two-step you do on
+purpose: commit the new pin, then rebuild the pinned slot with `d22`/`d23`. `90xx` is NOT this project's — operator-owned images live there and
+must be left alone. The bands are declared in `lib/constants.sh`; the Terraform
+modules take theirs as `var.template_vmid` and Packer reads
+`var.base_ubuntu_vmid`, so a band can move without editing clone blocks.
+
+Note the purge removes only the `98xx` server templates. Base images in `99xx`
+survive by design, which also means re-running option 1 never refreshes them —
+`deployAll` builds a base only when its VMID is absent. **`--dev -> d22`** (all)
+or **`d23`** (one) force a rebuild of a PINNED slot at the version in
+`packer/variables.pkr.hcl`; **`d25`**/**`d26`** ask each publisher what is
+current and build that into a slot below the pins, overriding the pinned
+version/URL for one run and printing the pin lines to commit. Those four are
+the only way a base moves forward. `d25` skips a distro whose latest already
+equals its pin, so running it periodically is cheap and idempotent.
+
+Discovery sources, one per distro, never a directory-listing guess at which
+release is newest (`lib/proxmox/latestImages.sh`): Ubuntu's
+`meta-release-lts` feed filtered to `Supported: 1`, Debian's
+`dists/stable/Release`, and the highest numbered directory under Fedora's
+`releases/` (Fedora has no LTS and no stable pointer).
+
+Rebuilding a base is safe with guests running — they are full clones, not
+linked. But it does not update them: a refreshed base only affects guests
+created afterwards, and the Nomad VMs deliberately do not self-patch (see the
+needrestart block in `vm-nomad/cloudinit`), so refresh-then-redeploy is their
+patching path. After an Ubuntu rebuild, also rebuild the 98xx server templates
+(`d2`) or they keep cloning the old base.
 
 ## Cloud-init Templates
 
@@ -443,7 +574,7 @@ The integration uses JWT-based authentication instead of long-lived tokens:
 - **samba-dc.hcl**: Policy for Samba AD DCs to read secrets from `secret/data/samba-ad`
 
 ### Samba AD Configuration
-- **Docker Image**: `nowsci/samba-domain:latest` (supports both JOIN=false for provisioning and JOIN=true for replica)
+- **Docker Image**: `ghcr.io/jknyght9/samba-ad-dc:latest` (supports both JOIN=false for provisioning and JOIN=true for replica)
 - **Secrets**: Stored in Vault at `secret/data/samba-ad` (admin_password, authentik_sync credentials)
 - **Storage**: Uses GlusterFS subdirectories (`/srv/gluster/nomad-data/samba-dc01`, `samba-dc02`)
 - **Vault Integration**: Job uses `vault { role = "samba-dc" }` stanza
@@ -520,39 +651,210 @@ nomad job restart tailscale
 - Node not registering: Verify auth key hasn't expired, check `docker logs`
 
 ### Uptime Kuma Configuration
-- **Docker Image**: `louislam/uptime-kuma:2` (embedded MariaDB —
+- **Docker Image**: `louislam/uptime-kuma:2.5.13` (embedded MariaDB —
   `UPTIME_KUMA_ENABLE_EMBEDDED_MARIADB=1` is baked in; no external DB
-  sidecar required)
+  sidecar required). **Pin an exact 2.x version.** `:latest` still points at
+  the 1.x line (last pushed 2026-09-16, where 2.5.13 shipped 2026-12-01), so
+  it is a downgrade that cannot read this volume's MariaDB files, and `:2`
+  floats so the version moves under a redeploy with no diff to review.
+  2.x schema upgrades run forward on first start and are **not** reversible,
+  so snapshot the NAS dataset before bumping:
+  `POST /api/v2.0/pool/snapshot {"dataset":"<pool>/<root>/uptime-kuma","name":"..."}`
+  (the endpoint is `pool/snapshot`; `zfs/snapshot` is a 404 on TrueNAS 25.x).
 - **Port**: 3001 (HTTP)
 - **Storage**: `/srv/gluster/nomad-data/uptime-kuma` (MariaDB data files
   in 2.x; not compatible with 1.x SQLite `kuma.db`)
 - **DNS**: `status.<dns_postfix>` via Traefik
-- **First-time setup** (manual, UI only — Uptime Kuma does not expose
-  env-var-based admin provisioning):
-  1. Browse to `https://status.<dns_postfix>/`, create the first admin.
-  2. Configure monitors.
-  3. **If you want to disable auth** (typical in-cluster use): Settings
-     → Security → Disable Auth. Persists across restarts because the
-     gluster volume is mounted reliably by the mount-race fix.
+- **Auth**: local auth is turned OFF (Settings → Security → Disable Auth)
+  because Authentik's `forward_single` proxy provider fronts it — see the
+  `uptime-kuma` application in `terraform/services/authentik-apps.tf`.
 
-**Suggested Monitors:**
-- Vault: `http://nomad01:8200/v1/sys/health?uninitcode=200&sealedcode=200`
-- Authentik: `http://nomad01:9000/-/health/live/`
-- Traefik: `http://nomad01:8081/ping`
-- Nomad: `http://nomad01:4646/v1/status/leader`
-- Pi-hole: `http://dns-01:80/admin/`
-- Vault PKI: `https://vault.<dns_postfix>/v1/sys/health` (use -k for self-signed)
+**Monitors are declarative.** `terraform/services/uptime-kuma-monitors.tf`
+defines them in a `locals` map and reconciles them with a `null_resource`
+gated on `var.deploy_uptime_kuma`, which SSHes to nomad01 and runs
+`templates/uptime-kuma-monitors.sh.tpl` — the same shape as
+`pulse-config.tf` and `netbox-inventory.tf`. Every URL is derived from
+`var.vault_address`, `var.nomad_address`, `var.dns_postfix` and the
+`local.traefik_ip` / `local.dns_target_ip` / `local.nomad01_ip` helpers, so
+nothing site-specific lives in the repo.
+
+**Why a script and not a Terraform provider.** Two independent reasons:
+
+1. **Uptime Kuma has no write API over HTTP.** At 2.2.1 the whole of
+   `server/routers/api-router.js` is `/api/entry-page` plus six read-only
+   `/api/badge/*` routes. `add`, `editMonitor`, `getMonitorList` and
+   `deleteMonitor` are all **Socket.io** events in `server/server.js`. There
+   is no REST endpoint to curl.
+2. **The community provider cannot be gated.** `breml/uptimekuma` dials
+   Uptime Kuma while Terraform *configures* it, and Terraform configures a
+   provider whenever a resource of its type appears in the configuration even
+   when every instance is gated to zero. Declaring it would make Layer 2
+   unplannable whenever Uptime Kuma is absent, which is the default. This is
+   the same failure mode `providers.tf` already records for
+   `e-breuninger/netbox`.
+
+The script therefore talks Socket.io, using the `socket.io-client` that ships
+in the image's own production `node_modules` (it is a `dependencies` entry, so
+`npm ci --omit=dev` keeps it). The release image has `WORKDIR /app` and no
+`USER`, so it runs as root; `NODE_PATH=/app/node_modules` points `require()`
+at it while the script itself sits in `/tmp`. **No credentials anywhere:**
+with Disable Auth set, `server.js` auto-logs-in on connect and emits
+`autoLogin`, so there is no credential variable and no Vault secret to rotate.
+
+| Monitor | Type | Target | Created when |
+|---|---|---|---|
+| Vault | http | `<vault_address>/v1/sys/health?uninitcode=200&sealedcode=200&standbyok=true` | always |
+| Nomad | http | `<nomad_address>/v1/status/leader` | always |
+| Nomad `<node>` | http | `http://<node ip>:4646/v1/agent/health` | always, one per `nomad_node_ips` |
+| Docs | http | `https://docs.<dns_postfix>/` | always (`nomad_job.docs` has no count) |
+| Traefik | http | `http://<traefik VIP or nomad01>:8081/ping` | `deploy_traefik` |
+| Traefik `<node>` | http | `http://<node ip>:8081/ping` | `deploy_traefik`, one per node |
+| Vault via Traefik | http | `https://vault.<dns_postfix>/v1/sys/health?uninitcode=200&sealedcode=200&standbyok=true` | `deploy_traefik` |
+| Authentik | http | `http://<nomad01>:9000/-/health/live/` | `deploy_authentik` |
+| Forgejo | http | `https://git.<dns_postfix>/` | `deploy_forgejo` |
+| Netbox | http | `https://netbox.<dns_postfix>/login/` | `deploy_netbox` |
+| Pulse | http | `https://pulse.<dns_postfix>/` | `deploy_pulse` |
+| SAMADCON | http | `https://samadcon.<dns_postfix>/` (302 is healthy) | `deploy_samadcon` |
+| Kasm | http | `https://kasm.<dns_postfix>/api/__healthcheck` | `kasm_ip != ""` |
+| Samba DC0N LDAPS | port | `<dc ip>:636` | `deploy_samba_ad`, one per DC |
+| Samba DC0N DNS | dns | `dc0N.<ad_realm>` resolved against `<dc ip>` | `deploy_samba_ad`, one per DC |
+| Forgejo runner | json-query | `<nomad_address>/v1/job/forgejo-runner/summary`, `$sum(Summary.*.Running) >= 1` | `deploy_forgejo_runner` |
+| Pi-hole | http | `http://<DNS VIP or dns-01>/admin/` | `dns_backends` contains `pihole` |
+
+**Four monitor types, not one.** The script sends `type` from the entry and
+defaults it to `http`. `port` is a bare TCP connect (`hostname` + `port`, url
+ignored), `dns` resolves `hostname` against `dns_resolve_server`, and
+`json-query` fetches a URL and asserts on the body. The AD DCs need the first
+two because they serve no HTTP at all; the runner needs the third.
+
+`json-query` takes `json_path`, `json_path_operator` and `expected_value`.
+**`jsonPath` is a JSONATA expression, not JSONPath**, despite the field name,
+and it must reduce to a single primitive: a query returning a sequence is
+rejected server-side, so aggregate with `$sum()` or `$count()`. The operators
+`server/util-server.js` accepts are `>` `>=` `<` `<=` `!=` `==` `contains`.
+
+**The Forgejo runner is monitored through Nomad, not Forgejo.** act_runner
+publishes no HTTP at all (`forgejo-runner generate-config` on 13.1.0 exposes
+only cache ports) and the job carries no `service{}` stanza on purpose. The
+authoritative "can it take jobs" answer is Forgejo's
+`GET /api/v1/admin/actions/runners`, whose `status` field reports online, but
+that endpoint is admin-authenticated (401 otherwise) and using it would put
+the first credential into Uptime Kuma's database, to be stored and rotated
+there. The Nomad job summary needs none and catches what actually breaks: the
+allocation dying, dind failing to start, and a missing or expired
+registration token (`run.sh` exits 1, the task fails, `Running` drops to 0).
+It does not catch a runner that is up while Forgejo considers it offline. The
+query is `$sum(Summary.*.Running)` rather than `Summary.runner.Running` so
+renaming the task group cannot silently break it.
+
+**Per-node monitors are not redundant with the cluster-level ones.** They
+answer a different question, and each catches a failure the other cannot see:
+
+- `Nomad` checks `var.nomad_address` (one fixed node) for an elected leader,
+  so it says whether the cluster has quorum. `Nomad <node>` checks each
+  agent. Without the per-node set, nomad01 dying reads as DOWN even though
+  the cluster re-elects and carries on, and nomad02 or nomad03 dying reads as
+  nothing at all.
+- `Traefik` follows the keepalived VIP, so it only ever checks whichever node
+  holds it. A Traefik that has died on a backup node does not move the VIP
+  (it is already elsewhere) and stays invisible until the VIP fails over onto
+  it and everything breaks at once. `Traefik <node>` is what sees that.
+
+**The application tier is checked through Traefik by hostname**, not at
+`node:port`. These are `service` jobs Nomad may reschedule, so a hardcoded
+node address would report DOWN on every allocation move; the hostname follows
+the service and also exercises the router, the wildcard cert and DNS. The
+tradeoff is that a failure does not say which layer broke, which is exactly
+what the per-node Traefik monitors disambiguate.
+
+Endpoint choices that are not the obvious one, and why: Netbox uses `/login/`
+because `/` redirects and `/api/status/` answers 403 without a token; Kasm
+uses its own `/api/__healthcheck`; SAMADCON accepts `300-399` because the
+`authentik@file` middleware answers an unauthenticated GET with a 302 to
+Authentik (still discriminating, since a dead allocation is deregistered from
+Traefik entirely, but it does not prove SAMADCON can reach the DCs, which is
+what the LDAPS monitors cover).
+
+`uninitcode=200&sealedcode=200&standbyok=true` is load-bearing on both Vault
+monitors. Vault answers 501/503 while uninitialized or sealed, which it
+legitimately is during the two-phase TLS bootstrap and after every restart
+pending unseal, and **429 on any Raft standby**. Vault runs HA Raft and
+`vault_address` names one fixed node, so leadership moving off that node is
+normal: without `standbyok` the monitor reads DOWN on a healthy cluster.
+Confirmed 2026-12-18, when `vault_address` answered 429 with
+`"standby":true` and the leader sat on another Nomad node. The Pi-hole monitor also
+accepts `300-399`, because v6 bounces `/admin/` to the login page.
+
+**Idempotency is create-if-absent, matched on monitor name** — the same
+`create_or_get` shape as `authentik-apps.tf`. Re-running never duplicates, and
+a monitor an operator has since tuned in the UI is left alone. The flip side:
+changing a URL in the `locals` map does **not** rewrite an existing monitor.
+Delete it in the UI (or rename it in the map) to have it recreated.
+
+**Bootstrap sequencing.** Nothing here can create the first admin account, and
+an unconfigured Uptime Kuma accepts no commands, so the order is:
+
+1. set `deploy_uptime_kuma = true` and apply Layer 2 — brings up the Nomad job
+2. browse `https://status.<dns_postfix>/` and **pick the database** in the
+   setup wizard. 2.x lands on `/setup-database` and sits there logging
+   "Waiting for user action...", and **socket.io does not start until this is
+   answered**, so the reconciler cannot even reach a `setup` state: it reports
+   the socket as unreachable. `UPTIME_KUMA_ENABLE_EMBEDDED_MARIADB=1` is baked
+   into the image and makes embedded MariaDB available, but does NOT answer the
+   wizard. Found 2026-12-18 on an instance that had been running, and
+   monitoring nothing, since 2026-12-11.
+3. create the first admin (manual: Uptime Kuma exposes no provisioning API)
+4. Settings → Security → Disable Auth (manual, same reason)
+5. apply Layer 2 again — the monitors are created on this pass
+
+A fresh deploy reaches step 1 with nothing to talk to, and the gating copes at
+two levels. `count = var.deploy_uptime_kuma ? 1 : 0` keeps the whole
+`null_resource` — SSH connection, rendered script and all — out of the plan
+until the operator opts in, so Layer 2 plans exactly as it does without this
+file. Once enabled, the script itself exits **0 with a message** on every
+state that is not ready rather than failing the apply: container not running,
+socket unreachable (which is also what the setup-database wizard looks like),
+`setup` (no admin yet), or `loginRequired` (auth still on). A real failure still fails loudly — a rejected `add` exits 1 and `set -e`
+in the `remote-exec` propagates it. The per-service gates (`deploy_traefik`,
+`deploy_authentik`, `dns_backends`) keep monitors from being created for
+services this site does not run.
+
+**Version sensitivity:** the Socket.io event names and the `add` payload were
+read from the source (`server/server.js`, `src/pages/EditMonitor.vue`'s
+`monitorDefaults`) and are not a stable public API. `server.js`
+`JSON.stringify`s `accepted_statuscodes`, `conditions`,
+`kafkaProducerBrokers`, `kafkaProducerSaslOptions` and `rabbitmqNodes`
+unconditionally, so the script sends the full default payload — omitting one
+stores the string `"undefined"`. Re-check against the source when bumping the
+image, with:
+
+```bash
+CID=$(docker ps -q --filter name=uptime-kuma | head -1)
+docker exec $CID sh -c 'grep -oE "JSON.stringify\(monitor\.[a-zA-Z]+" /app/server/server.js | sort -u'
+docker exec $CID sh -c 'grep -cE "emit\(\"autoLogin\"" /app/server/server.js'
+```
+
+Re-verified on 2.5.13 (2026-12-18): the same five stringified fields, and
+`autoLogin` plus the `add` / `deleteMonitor` / `getMonitorList` events all
+unchanged, so the contract held across 2.2.1 -> 2.5.13.
 
 ### Backups
 
 Two distinct mechanisms, often confused:
 
 **VM/LXC images → Proxmox Backup Server.** `resource_pool` in `bootstrap.yml`
-names a Proxmox resource pool that every guest this project creates joins
-(Terraform sets `pool_id`). `pve_backup` then creates a cluster backup job
-scoped to that pool. Because membership is declarative, a re-created guest
-rejoins and the job never silently loses one — which enumerating VMIDs could
-not guarantee, since IDs change between deployments.
+names a Proxmox resource pool that every guest this project creates joins.
+`pve_backup` then creates a cluster backup job scoped to that pool, so the job
+targets a stable pool rather than a VMID list that goes stale.
+
+Membership is applied by `ensurePoolMembership()` at the end of `deployAll`,
+NOT by the provider's per-guest `pool_id`. On a cloned guest the provider sets
+the pool during the clone and then PUTs it again, which Proxmox rejects with
+"VM <id> is already a pool member" (HTTP 500) — the guest ends up created, in
+the pool, and missing from Terraform state. Verified on bpg 0.106 with VMs
+905-907. The bash path reconciles instead: it adds only VMIDs that are not
+already members, and passes no `--allow-move`, so a guest deliberately placed
+in another pool is reported and left alone.
 
 ```yaml
 resource_pool: "proxmox-lab"
@@ -564,8 +866,9 @@ pve_backup:
   # retention: omit to inherit the storage's own prune policy (correct for PBS)
 ```
 
-The pool lives in `terraform/pool.tf`; the schedule in
-`lib/proxmox/backupJob.sh`, because a backup job is a cluster-level object
+The pool OBJECT lives in `terraform/pool.tf`; its MEMBERSHIP and the schedule
+both live in `lib/proxmox/backupJob.sh`, because a backup job is a
+cluster-level object
 (`/cluster/backup`) with no bpg provider resource. It is idempotent via a
 marker in the job comment, `enabled: false` removes a job it previously
 created, and purge removes it before the guests it targets disappear.
@@ -595,9 +898,11 @@ it. Before that, both pointed unconditionally at Pi-hole, which sent every
 query to a server holding none of the records whenever the UniFi backend was in
 use.
 
-The Pi-hole LXCs are still deployed either way — Layer 1 always builds them, and
-`terraform/main.tf` indexes `dns_main_nodes[0]` unconditionally, so an empty
-list breaks the plan. With `unifi` they simply are not the record target.
+With `unifi` the Pi-hole LXCs are NOT deployed: `local.deploy_dns` in
+`terraform/main.tf` gates `module "dns-main"` to `count = 0`, and every
+reference to `var.dns_main_nodes[0]` is guarded by a length check so an empty
+list still plans. Switching an existing `pihole` deployment to `unifi` therefore
+DESTROYS dns-01..03 on the next apply.
 
 The two writers differ in an important way: the Pi-hole writer sets
 `dns.hosts` wholesale (each apply REPLACES the array, so manual entries are
@@ -693,7 +998,7 @@ The complete purge (setup.sh option 10) removes all project resources:
 
 ### Backup Issues
 - **PBS job not running**: check the job exists and is enabled — `pvesh get /cluster/backup`; the managed one carries `managed-by:proxmox-lab` in its comment
-- **Job targets nothing**: confirm the pool has members — `pvesh get /pools/<resource_pool>`; guests join via `pool_id`, so a guest created outside this project needs adding by hand
+- **Job targets nothing**: confirm the pool has members — `pvesh get /pools/<resource_pool>`; `ensurePoolMembership()` only walks the VMID ranges in `lib/constants.sh`, so a guest outside those ranges (a NAS VM, say) needs adding by hand: `pvesh set /pools/<resource_pool> --vms <vmid> --allow-move 1`
 - **Invalid schedule**: PBS and PVE take systemd calendar events. `01:00` and `sat 02:00` are valid; `daily 01:00` is rejected
 - **Storage missing**: `pvesm status --storage <id>` must list it with `content=backup`
 - **ZFS snapshots (service data)**: verify on the NAS, not in PVE — `storage.snapshots` drives these

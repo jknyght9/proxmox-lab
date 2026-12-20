@@ -28,7 +28,7 @@ variable "proxmox_bridge" {
 
 variable "template_node" {
   type        = string
-  description = "Proxmox node where the docker-template (9001) lives"
+  description = "Proxmox node where the docker-template (9801) lives"
   default     = "pve01"
 }
 
@@ -65,15 +65,31 @@ variable "network_cidr_bits" {
 
 variable "vm_configs" {
   type = map(object({
-    vm_id          = number
-    name           = string
-    ip             = string
-    cores          = number
+    vm_id = number
+    name  = string
+    ip    = string
+    cores = number
+    # Raise `memory` and set cpu_type = "host" for a Kasm host under real
+    # session load; "host" exposes the physical CPU's features (AES-NI, AVX)
+    # instead of the qemu64 baseline, at the cost of live migration to a node
+    # with a different CPU. Both default to the previous hardcoded values, so
+    # omitting them changes nothing.
     memory         = number
+    sockets        = optional(number, 1)
+    cpu_type       = optional(string, "qemu64")
     disk_size      = string
     vm_state       = string
     target_node    = string
     target_storage = string
   }))
   description = "Kasm VM configurations. Required — passed in by parent module from bootstrap-generated tfvars (no hardcoded defaults so we don't quietly use a previous lab's IPs)."
+}
+
+# Template this module clones from. 98xx is the server-template band — see the
+# VMID scheme in lib/constants.sh. Previously hardcoded in the clone block,
+# which meant the band could not be changed without editing three modules.
+variable "template_vmid" {
+  type        = number
+  description = "VMID of the docker-template to clone"
+  default     = 9801
 }

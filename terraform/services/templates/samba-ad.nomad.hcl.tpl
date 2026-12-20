@@ -67,6 +67,10 @@ job "samba-ad" {
           "/opt/samba-dc01/samba:/var/lib/samba",
           "/opt/samba-dc01/krb5:/etc/krb5",
           "/opt/samba-dc01/smb.conf:/etc/samba/smb.conf",
+          # A DC must resolve through DNS that serves its own zone, or DRS
+          # cannot resolve <guid>._msdcs.<forest> and every sync fails.
+          # Written by service-directories.tf; Docker ignores --dns here.
+          "/opt/samba-dc01/resolv.conf:/etc/resolv.conf:ro",
         ]
       }
 
@@ -187,6 +191,10 @@ EOH
           "/opt/samba-dc02/samba:/var/lib/samba",
           "/opt/samba-dc02/krb5:/etc/krb5",
           "/opt/samba-dc02/smb.conf:/etc/samba/smb.conf",
+          # A DC must resolve through DNS that serves its own zone, or DRS
+          # cannot resolve <guid>._msdcs.<forest> and every sync fails.
+          # Written by service-directories.tf; Docker ignores --dns here.
+          "/opt/samba-dc02/resolv.conf:/etc/resolv.conf:ro",
         ]
       }
 

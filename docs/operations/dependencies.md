@@ -1,7 +1,7 @@
 # Dependency Manifest
 
 All software packages and container images used in this project with their
-pinned versions. Updated: April 2026.
+pinned versions. Updated: December 2026.
 
 ## Terraform Providers
 
@@ -19,17 +19,17 @@ pinned versions. Updated: April 2026.
 | Service | Image | Tag | Purpose |
 |---------|-------|-----|---------|
 | Vault | hashicorp/vault | 1.21.4 | Secrets management |
-| Traefik | traefik | v3.6.14 | Reverse proxy, TLS termination |
+| Traefik | traefik | v3.8.3 | Reverse proxy, TLS termination |
 | Authentik Server | ghcr.io/goauthentik/server | 2026.2.2 | SSO / Identity provider |
 | Authentik LDAP | ghcr.io/goauthentik/ldap | 2026.2.2 | LDAP outpost (disabled) |
 | Samba AD DC | ghcr.io/jknyght9/samba-ad-dc | latest | Active Directory DCs |
 | PostgreSQL (Authentik) | postgres | 17 | Authentik database |
 | PostgreSQL (Netbox) | postgres | 17 | Netbox database |
 | Redis (Netbox) | redis | 8-alpine | Netbox cache/queue |
-| Netbox | netboxcommunity/netbox | v4.5.8 | Inventory management |
-| Uptime Kuma | louislam/uptime-kuma | 2.2.1 | Service monitoring |
-| LAM | ghcr.io/ldapaccountmanager/lam | 9.5.2 | LDAP Account Manager |
-| Tailscale | tailscale/tailscale | v1.92.4 | VPN subnet router |
+| Netbox | netboxcommunity/netbox | v4.7.7 | Inventory management |
+| Uptime Kuma | louislam/uptime-kuma | 2.5.13 | Service monitoring |
+| SAMADCON | ghcr.io/onlinecrash24/samadcon | 0.6.38 | Samba AD console (GPO editor, per-admin Kerberos) |
+| Tailscale | tailscale/tailscale | v1.106.6 | VPN subnet router |
 | Docs (nginx) | nginx | stable-alpine | Documentation wiki |
 | Backup | ubuntu | 24.04 | Backup job runner |
 

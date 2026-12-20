@@ -58,7 +58,12 @@ job "forgejo" {
     network {
       mode = "host"
       port "http"     { static = 3000 }
-      port "ssh"      { static = 2222 }
+      # Internal git-SSH listener. Students connect to git.<postfix>:2222,
+      # which Traefik's gitssh entrypoint forwards here (see the forgejo-ssh
+      # TCP router tags below). Kept off 2222 so it never collides with the
+      # Traefik gitssh entrypoint, which is a system job and also lands on
+      # nomad03. SSH_PORT (advertised in clone URLs) stays 2222.
+      port "ssh"      { static = 2224 }
       port "postgres" { static = 5435 }
     }
 
@@ -129,7 +134,7 @@ EOH
       driver = "docker"
 
       config {
-        image        = "codeberg.org/forgejo/forgejo:16.0.5"
+        image        = "code.forgejo.org/forgejo/forgejo:16.0.7"
         network_mode = "host"
       }
 
@@ -195,13 +200,32 @@ FORGEJO__server__HTTP_ADDR=0.0.0.0
 FORGEJO__server__HTTP_PORT=3000
 FORGEJO__server__DOMAIN=git.${dns_postfix}
 FORGEJO__server__ROOT_URL=https://git.${dns_postfix}/
-# --- Git over SSH (built-in Go SSH server, host port 2222) ---
+# --- Git over SSH (built-in Go SSH server) ---
+# SSH_LISTEN_PORT is the port Forgejo actually binds (internal, 2224).
+# SSH_PORT is what Forgejo advertises in clone URLs (2222) — the Traefik
+# gitssh entrypoint listens there and forwards to 2224, so the URL works
+# from any node holding the VIP, not just Forgejo's pinned node.
 FORGEJO__server__START_SSH_SERVER=true
 FORGEJO__server__SSH_DOMAIN=git.${dns_postfix}
 FORGEJO__server__SSH_PORT=2222
-FORGEJO__server__SSH_LISTEN_PORT=2222
+FORGEJO__server__SSH_LISTEN_PORT=2224
 # --- Trust internal CA for OIDC discovery / outbound HTTPS ---
+%{ if acme_enabled ~}
+# No CA override under ACME. REQUESTS_CA_BUNDLE and SSL_CERT_FILE REPLACE the
+# trust store rather than extending it, so pinning them at root_ca.crt leaves
+# this container trusting one certificate and discarding its stock public roots.
+# Harmless while Traefik used internal PKI (root_ca.crt was then the correct
+# single anchor); fatal once Traefik serves ACME certs, as every outbound call
+# to a lab endpoint fails with
+#   certificate verify failed: unable to get local issuer certificate
+# Seen as a 500 from unifi-dns /api/auth/login and as a rejected Vault OIDC
+# config. Under ACME the lab's endpoints are publicly signed, so the image's own
+# bundle is the correct one.
+%{ else ~}
+# Internal PKI mode: lab endpoints are signed by the lab root, which no stock
+# bundle contains, so the override is required.
 SSL_CERT_FILE=/local/certs/root_ca.crt
+%{ endif ~}
 GIT_SSL_CAINFO=/local/certs/root_ca.crt
 EOH
         destination = "secrets/forgejo.env"
@@ -224,6 +248,14 @@ EOH
           "traefik.http.routers.forgejo.entrypoints=websecure",
           "traefik.http.routers.forgejo.tls=true",
           "traefik.http.services.forgejo.loadbalancer.server.port=3000",
+          # git-over-SSH: raw TCP passthrough from Traefik's gitssh entrypoint
+          # (:2222) to Forgejo's internal SSH listener (2224). HostSNI(`*`) is
+          # required for a non-TLS TCP router. The backend IP comes from this
+          # Nomad service registration (nomad03); the port tag overrides to 2224.
+          "traefik.tcp.routers.forgejo-ssh.rule=HostSNI(`*`)",
+          "traefik.tcp.routers.forgejo-ssh.entrypoints=gitssh",
+          "traefik.tcp.routers.forgejo-ssh.service=forgejo-ssh",
+          "traefik.tcp.services.forgejo-ssh.loadbalancer.server.port=2224",
         ]
 
         check {

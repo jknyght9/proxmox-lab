@@ -2,7 +2,8 @@
 # Base Fedora Template Builder
 # =============================================================================
 #
-# Creates VM template 9998 (Fedora Cloud 42) on Proxmox via SSH.
+# Creates VM template 9998 (Fedora Cloud, version from var.fedora_version)
+# on Proxmox via SSH.
 # Same pattern as build_base_ubuntu.pkr.hcl — see that file for details.
 #
 # Usage:
@@ -72,11 +73,15 @@ build {
         "${var.snippet_storage}" \
         "${var.dns_server}" \
         "${var.dns_postfix}" \
+        "${var.fedora_image_url}" \
+        "${var.fedora_version}" \
         <<'REMOTE_SCRIPT'
       set -euo pipefail
       VMID="$1"; STORAGE="$2"; STORAGE_TYPE="$3"; BRIDGE="$4"
       SSH_USER="$5"; SSH_PASS="$6"; SNIPPET_STORE="$${7:-local}"
       DNS_SERVER="$${8:-}"; DNS_SEARCH="$${9:-}"
+      IMAGE_URL="$${10:-}"
+      DISTRO_VERSION="$${11:-}"
       IMAGE="/tmp/fedora-cloud-base.qcow2"
 
       echo "[+] Checking for existing VM $VMID..."
@@ -111,9 +116,47 @@ build {
       echo "[+] Attaching cloud-init vendor data..."
       qm set "$VMID" --cicustom "vendor=$SNIPPET_STORE:snippets/cloud-init-agent.yaml"
 
+      # Checksum while the image still exists: the stamping block below
+      # records it, and sha256sum on an already-removed file exits 1, which
+      # set -e turns into a failed build after all the real work succeeded.
+      IMG_SHA=$(sha256sum "$IMAGE" 2>/dev/null | cut -d" " -f1 || true)
       rm -f "$IMAGE"
 
       echo "[+] Converting to template..."
+      # Stamp provenance into the name and notes before converting, so the
+      # template is self-describing - no cloning required to identify it.
+      #
+      # The build id is the compose id in the publisher's own filename
+      # (Fedora-Cloud-Base-Generic-44-1.7...). The date is read from
+      # dl.fedoraproject.org, the canonical host: download.fedoraproject.org is
+      # a mirror redirector and returns the MIRROR's sync time, which stamped
+      # today's date on an image published in April.
+      echo "[+] Probing publisher provenance..."
+      IMG_BUILD=$(basename "$IMAGE_URL" \
+                  | sed -n 's/^Fedora-Cloud-Base-Generic-\([0-9][0-9.-]*\)\.x86_64\.qcow2$/\1/p')
+      CANON_URL=$(printf '%s' "$IMAGE_URL" \
+                  | sed 's#//download\.fedoraproject\.org/#//dl.fedoraproject.org/#')
+      REL_HDR=$(curl -sI --max-time 20 "$CANON_URL" 2>/dev/null \
+                | awk 'tolower($1)=="last-modified:"{sub(/^[^:]*: */,""); print}' | tr -d '\r')
+      REL_ISO=$(date -u -d "$REL_HDR" +%Y-%m-%d 2>/dev/null || echo "unknown")
+
+      qm set "$VMID" --name "fedora-$DISTRO_VERSION-base"
+      qm set "$VMID" --description "$(printf '%s\n' \
+        "# Fedora $DISTRO_VERSION base template" \
+        "" \
+        "| | |" \
+        "|---|---|" \
+        "| Distro | Fedora |" \
+        "| Version | $DISTRO_VERSION |" \
+        "| Image build | $${IMG_BUILD:-unknown} |" \
+        "| Image released | $${REL_ISO:-unknown} |" \
+        "| Built | $(date -u +%Y-%m-%dT%H:%M:%SZ) |" \
+        "| Source | $IMAGE_URL |" \
+        "| SHA256 | $${IMG_SHA:-unknown} |" \
+        "" \
+        "Built by packer/build_base_fedora.pkr.hcl. Manual build only - not used by deployAll." \
+        )"
+
       qm template "$VMID"
       echo "[+] Base Fedora template $VMID created successfully"
       REMOTE_SCRIPT

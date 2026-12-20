@@ -72,12 +72,16 @@ build {
         "${var.snippet_storage}" \
         "${var.dns_server}" \
         "${var.dns_postfix}" \
+        "${var.debian_image_url}" \
+        "${var.debian_version}" \
         <<'REMOTE_SCRIPT'
       set -euo pipefail
       VMID="$1"; STORAGE="$2"; STORAGE_TYPE="$3"; BRIDGE="$4"
       SSH_USER="$5"; SSH_PASS="$6"; SNIPPET_STORE="$${7:-local}"
       DNS_SERVER="$${8:-}"; DNS_SEARCH="$${9:-}"
-      IMAGE="/tmp/debian-13-cloud-amd64.qcow2"
+      IMAGE_URL="$${10:-}"
+      DISTRO_VERSION="$${11:-}"
+      IMAGE="/tmp/debian-12-cloud-amd64.qcow2"
 
       echo "[+] Checking for existing VM $VMID..."
       if qm status "$VMID" >/dev/null 2>&1; then
@@ -111,9 +115,49 @@ build {
       echo "[+] Attaching cloud-init vendor data..."
       qm set "$VMID" --cicustom "vendor=$SNIPPET_STORE:snippets/cloud-init-agent.yaml"
 
+      # Checksum while the image still exists: the stamping block below
+      # records it, and sha256sum on an already-removed file exits 1, which
+      # set -e turns into a failed build after all the real work succeeded.
+      IMG_SHA=$(sha256sum "$IMAGE" 2>/dev/null | cut -d" " -f1 || true)
       rm -f "$IMAGE"
 
       echo "[+] Converting to template..."
+      # Stamp provenance into the name and notes before converting, so the
+      # template is self-describing - no cloning required to identify it.
+      #
+      # Provenance comes from the per-image JSON sidecar the publisher ships
+      # next to the qcow2 (.items[].data.info.version). Last-Modified is NOT
+      # used: cloud.debian.org's 'latest/' is fronted by mirrors that report
+      # their own sync time, which stamped our build date as the release date.
+      # The YYYYMMDD-N shape is unique to that field, so no jq is needed -
+      # package versions in the same file never match it.
+      echo "[+] Probing publisher provenance..."
+      IMG_BUILD=$(curl -sf --max-time 20 "$${IMAGE_URL%.qcow2}.json" 2>/dev/null \
+                  | grep -oE '"version": *"[0-9]{8}-[0-9]+"' | head -1 \
+                  | grep -oE '[0-9]{8}-[0-9]+')
+      case "$IMG_BUILD" in
+        [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*)
+          REL_ISO="$${IMG_BUILD:0:4}-$${IMG_BUILD:4:2}-$${IMG_BUILD:6:2}" ;;
+        *) REL_ISO="unknown" ;;
+      esac
+
+      qm set "$VMID" --name "debian-$DISTRO_VERSION-base"
+      qm set "$VMID" --description "$(printf '%s\n' \
+        "# Debian $DISTRO_VERSION base template" \
+        "" \
+        "| | |" \
+        "|---|---|" \
+        "| Distro | Debian |" \
+        "| Version | $DISTRO_VERSION |" \
+        "| Image build | $${IMG_BUILD:-unknown} |" \
+        "| Image released | $${REL_ISO:-unknown} |" \
+        "| Built | $(date -u +%Y-%m-%dT%H:%M:%SZ) |" \
+        "| Source | $IMAGE_URL |" \
+        "| SHA256 | $${IMG_SHA:-unknown} |" \
+        "" \
+        "Built by packer/build_base_debian.pkr.hcl. Manual build only - not used by deployAll." \
+        )"
+
       qm template "$VMID"
       echo "[+] Base Debian template $VMID created successfully"
       REMOTE_SCRIPT

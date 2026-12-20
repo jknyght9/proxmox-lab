@@ -187,6 +187,51 @@ function configureBackupJob() {
   return 0
 }
 
+# Called by the purge path — drops the resource pool.
+#
+# Why the purge has to do this: Terraform owns the pool object, but the purge
+# deletes terraform.tfstate (purgeDeployment.sh Step 8) while the pool itself
+# survives on the cluster. The next apply then tries to CREATE a pool that
+# already exists and fails. Proxmox refuses to delete a non-empty pool, which is
+# the behaviour we want: if a guest this project did not create was added to the
+# pool, the delete fails and we say so instead of forcing it.
+function removeResourcePool() {
+  local host="${1:-$PROXMOX_HOST}"
+  local pool
+  pool=$(yq -r '.resource_pool // ""' "$SCRIPT_DIR/bootstrap.yml" 2>/dev/null)
+  [ -z "$pool" ] || [ "$pool" = "null" ] && return 0
+
+  # Nothing to do if it is not there.
+  sshRun "$REMOTE_USER" "$host" "pvesh get /pools/$pool --output-format json >/dev/null 2>&1" \
+    >/dev/null 2>&1 || return 0
+
+  local members
+  members=$(sshRun "$REMOTE_USER" "$host" \
+    "pvesh get /pools/$pool --output-format json 2>/dev/null" 2>/dev/null \
+    | python3 -c "
+import sys, json
+try:    d = json.load(sys.stdin)
+except Exception: sys.exit(0)
+ms = d.get('members') or []
+print(','.join(str(m.get('vmid')) for m in ms if m.get('vmid')))
+" 2>/dev/null)
+
+  if [ -n "$members" ]; then
+    # Detach ours so an otherwise-empty pool can go. Guests the purge already
+    # destroyed are gone from the member list, so whatever is left is foreign.
+    warn "  Pool '$pool' still holds guests: $members — leaving the pool in place"
+    info "  Remove them or delete it by hand: pvesh delete /pools/$pool"
+    return 0
+  fi
+
+  if sshRun "$REMOTE_USER" "$host" "pvesh delete /pools/$pool" >/dev/null 2>&1; then
+    info "  Removed resource pool '$pool'"
+  else
+    warn "  Could not remove resource pool '$pool' — delete it before redeploying"
+  fi
+  return 0
+}
+
 # Called by the purge path — removes only a job carrying our marker.
 function removeBackupJob() {
   local host="${1:-$PROXMOX_HOST}"

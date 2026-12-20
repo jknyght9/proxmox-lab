@@ -11,7 +11,7 @@ This will COMPLETELY remove all lab infrastructure and reset Proxmox nodes
 to their pre-install state:
 
   - All VMs and LXC containers
-  - Packer templates (9001, 9002) - NOT base cloud images (9997-9999)
+  - Server templates (9801, 9802) - NOT base cloud images (99xx)
   - Cloud-init snippets (all .yml/.yaml files)
   - ACME certificates
   - Step-CA root certificate from trust store
@@ -206,7 +206,12 @@ EOF
     local cluster_tmp
     cluster_tmp=$(mktemp)
     if jq 'del(.storage) | del(.network) | del(.dns_postfix) | del(.ad_config)' "$CLUSTER_INFO_FILE" > "$cluster_tmp" 2>/dev/null; then
-      mv "$cluster_tmp" "$CLUSTER_INFO_FILE"
+      # cat, not mv: cluster-info.json is a SYMLINK into the operator's overlay
+      # directory, and mv replaces the link with a real file. That silently
+      # detaches the repo from the overlay, and the next purge then edits a copy
+      # the overlay never sees.
+      cat "$cluster_tmp" > "$CLUSTER_INFO_FILE"
+      rm -f "$cluster_tmp"
     else
       rm -f "$cluster_tmp"
       warn "  Failed to clean cluster-info.json"
@@ -235,6 +240,9 @@ EOF
   # Remove the managed backup job before the guests it targets disappear,
   # so the cluster is not left with a schedule pointing at an empty pool.
   removeBackupJob "$PROXMOX_HOST" 2>/dev/null || true
+  # The pool outlives the guests, and Step 8 wipes the state that knows
+  # about it — leaving it would fail the next apply with "pool already exists".
+  removeResourcePool "$PROXMOX_HOST" 2>/dev/null || true
 
   doing "Step 9/10: Resetting Tailscale DNS settings..."
   for i in "${!CLUSTER_NODES[@]}"; do

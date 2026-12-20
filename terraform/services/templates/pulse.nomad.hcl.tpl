@@ -82,7 +82,22 @@ PULSE_AUTH_PASS={{ .Data.data.admin_password }}
 # the Pulse API instead (null_resource.pulse_config in pulse-config.tf), which
 # sets caBundle to the root_ca.crt rendered below. SSL_CERT_FILE still points
 # Pulse's own outbound TLS at the internal CA.
+%{ if acme_enabled ~}
+# No CA override under ACME. REQUESTS_CA_BUNDLE and SSL_CERT_FILE REPLACE the
+# trust store rather than extending it, so pinning them at root_ca.crt leaves
+# this container trusting one certificate and discarding its stock public roots.
+# Harmless while Traefik used internal PKI (root_ca.crt was then the correct
+# single anchor); fatal once Traefik serves ACME certs, as every outbound call
+# to a lab endpoint fails with
+#   certificate verify failed: unable to get local issuer certificate
+# Seen as a 500 from unifi-dns /api/auth/login and as a rejected Vault OIDC
+# config. Under ACME the lab's endpoints are publicly signed, so the image's own
+# bundle is the correct one.
+%{ else ~}
+# Internal PKI mode: lab endpoints are signed by the lab root, which no stock
+# bundle contains, so the override is required.
 SSL_CERT_FILE=/local/certs/root_ca.crt
+%{ endif ~}
 EOH
         destination = "secrets/pulse.env"
         env         = true

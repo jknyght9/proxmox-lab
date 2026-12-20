@@ -25,11 +25,10 @@ locals {
     # Nomad services via Traefik
     [
       "${local.traefik_ip} vault vault.${var.dns_postfix}",
-      "${local.traefik_ip} auth auth.${var.dns_postfix}",
+      "${local.traefik_ip} ${var.authentik_subdomain} ${var.authentik_subdomain}.${var.dns_postfix}",
       "${local.traefik_ip} traefik traefik.${var.dns_postfix}",
       "${local.traefik_ip} nomad nomad.${var.dns_postfix}",
       "${local.traefik_ip} pihole pihole.${var.dns_postfix}",
-      "${local.traefik_ip} lam lam.${var.dns_postfix}",
       "${local.traefik_ip} netbox netbox.${var.dns_postfix}",
       "${local.traefik_ip} docs docs.${var.dns_postfix}",
       "${local.traefik_ip} ca ca.${var.dns_postfix}",
@@ -40,6 +39,9 @@ locals {
 
     # Pulse monitoring (behind Traefik) — only when deployed
     var.deploy_pulse ? ["${local.traefik_ip} pulse pulse.${var.dns_postfix}"] : [],
+
+    # SAMADCON Samba AD console (behind Traefik) — only when deployed
+    var.deploy_samadcon ? ["${local.traefik_ip} samadcon samadcon.${var.dns_postfix}"] : [],
 
     # Forgejo Git hosting (behind Traefik) — only when deployed
     var.deploy_forgejo ? ["${local.traefik_ip} git git.${var.dns_postfix}"] : [],
@@ -222,6 +224,9 @@ resource "null_resource" "unifi_dns_records" {
     records_hash = sha256(jsonencode(local.unifi_dns_records))
     controller   = var.unifi_address
     site         = var.unifi_site
+    # Re-run when the AD zone or the DC set changes, or the forward never
+    # reaches an existing deployment.
+    ad_forward = var.deploy_samba_ad ? "${lower(var.ad_realm)}:${join(",", local.samadcon_dc_hosts)}" : ""
     # Persisted so the destroy-time provisioner (self.* only) can reach nomad01
     # and talk to the controller — destroy provisioners may not reference var.*.
     nomad01       = local.nomad01_ip
@@ -248,16 +253,49 @@ resource "null_resource" "unifi_dns_records" {
       unifi_address = var.unifi_address
       unifi_site    = var.unifi_site
       desired_json  = jsonencode(local.unifi_dns_records)
+
+      # Forward the whole AD zone to the DCs. Empty (and therefore skipped)
+      # unless Samba AD is deployed. See the long comment in the template for
+      # why the whole zone and not the _msdcs/_tcp/_udp subtrees: UniFi's
+      # FORWARD_DOMAIN validator rejects underscore labels outright.
+      ad_forward_zone = var.deploy_samba_ad ? lower(var.ad_realm) : ""
+      ad_forward_ips  = var.deploy_samba_ad ? join(" ", local.samadcon_dc_hosts) : ""
     })
     destination = "/tmp/unifi-dns-reconcile.sh"
   }
 
+  # The key goes over as a file, NOT interpolated into the inline below.
+  # Terraform suppresses the ENTIRE output of a remote-exec whose config
+  # references a sensitive value, so the previous
+  #   "UNIFI_API_KEY='${var.unifi_api_key}' sudo -E bash ..."
+  # reduced every run to
+  #   (output suppressed due to sensitive value in config)
+  # That hid a script which was failing on line 1 and writing nothing, and made
+  # the resource undebuggable by construction: its own "[+] Fetching...",
+  # "+ created <k> -> <v>" and "[!] UniFi API ... -> HTTP <code>" lines could
+  # never be read. Keeping the key out of the inline restores all of it.
+  # Also strictly better for exposure: the key no longer appears in the remote
+  # process argv (visible to `ps` for the life of the call).
+  provisioner "file" {
+    content     = var.unifi_api_key
+    destination = "/tmp/.unifi-dns-key"
+  }
+
   provisioner "remote-exec" {
     inline = [
+      "chmod 600 /tmp/.unifi-dns-key",
       "chmod +x /tmp/unifi-dns-reconcile.sh",
       "sudo mkdir -p /opt/unifi-dns-tf",
-      "UNIFI_API_KEY='${var.unifi_api_key}' sudo -E bash /tmp/unifi-dns-reconcile.sh",
-      "rm -f /tmp/unifi-dns-reconcile.sh",
+      # Read into the env without putting it on a command line.
+      "UNIFI_API_KEY=\"$(cat /tmp/.unifi-dns-key)\" sudo -E bash /tmp/unifi-dns-reconcile.sh",
+      # The reconcile writes managed.json as its LAST step, so its absence
+      # means the run did not finish. Without this a reconcile that created
+      # nothing and wrote nothing still reported "Creation complete" - which
+      # is how a silently dead reconcile once passed for a working one. It
+      # now has more ways to half-finish, since it also writes the AD zone
+      # forwards through a second API.
+      "sudo test -f /opt/unifi-dns-tf/managed.json || { echo '[!] reconcile did not write managed.json - failing'; exit 1; }",
+      "rm -f /tmp/unifi-dns-reconcile.sh /tmp/.unifi-dns-key",
     ]
   }
 

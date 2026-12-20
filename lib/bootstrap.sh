@@ -972,20 +972,55 @@ function generateTfvarsFromBootstrap() {
   # gets IPs in its own subnet.
   local NOMAD_CONFIGS_HCL=""
   local nomad_octet=14
+
+  # Sizing comes from bootstrap.yml so it survives a re-bootstrap. These used to
+  # be hardcoded at 4/8192, which meant any resize made in the Proxmox UI was
+  # silently reverted the next time option 1 regenerated terraform.tfvars.
+  #
+  # 8 GiB is tight in practice: eight service templates pin themselves to nomad01
+  # (authentik, csi-controller, netbox-sync, pulse, uptime-kuma, docs,
+  # samba-ad DC01, unifi-dns), and with only a few of them deployed Nomad was
+  # already reserving 6.0 of 7.8 GiB there. The ceiling that bites first is
+  # RESERVABLE memory — the scheduler refuses to place once reservations are
+  # exhausted, well before the guest is under real memory pressure.
+  local NOMAD_CORES NOMAD_MEMORY NOMAD_CPU_TYPE
+  NOMAD_CORES=$(yamlGet "nomad.cores" 2>/dev/null || true)
+  NOMAD_MEMORY=$(yamlGet "nomad.memory" 2>/dev/null || true)
+  NOMAD_CPU_TYPE=$(yamlGet "nomad.cpu_type" 2>/dev/null || true)
+  case "$NOMAD_CORES"    in ''|null) NOMAD_CORES=4 ;; esac
+  case "$NOMAD_MEMORY"   in ''|null) NOMAD_MEMORY=8192 ;; esac
+  case "$NOMAD_CPU_TYPE" in ''|null) NOMAD_CPU_TYPE="qemu64" ;; esac
+  info "  Nomad VMs:    ${NOMAD_CORES} cores, ${NOMAD_MEMORY} MB, cpu ${NOMAD_CPU_TYPE} each"
+
   for i in 0 1 2; do
     local idx=$((i % ${#CLUSTER_NODES[@]}))
     local target_node="${CLUSTER_NODES[$idx]}"
     local nomad_ip="${BASE_IP}.${nomad_octet}"
     local nomad_name="nomad$(printf '%02d' $((i+1)))"
     local vm_id=$((905 + i))
-    NOMAD_CONFIGS_HCL+="  \"${nomad_name}\" = { vm_id = ${vm_id}, name = \"${nomad_name}\", ip = \"${nomad_ip}\", cores = 4, memory = 8192, sockets = 1, cpu_type = \"qemu64\", disk_size = \"100G\", vm_state = \"running\", target_node = \"${target_node}\", target_storage = \"${RUNTIME_STORAGE}\" }\n"
+    NOMAD_CONFIGS_HCL+="  \"${nomad_name}\" = { vm_id = ${vm_id}, name = \"${nomad_name}\", ip = \"${nomad_ip}\", cores = ${NOMAD_CORES}, memory = ${NOMAD_MEMORY}, sockets = 1, cpu_type = \"${NOMAD_CPU_TYPE}\", disk_size = \"100G\", vm_state = \"running\", target_node = \"${target_node}\", target_storage = \"${RUNTIME_STORAGE}\" }\n"
     nomad_octet=$((nomad_octet + 1))
   done
 
   # Build Kasm VM config — single node at BASE.20 by convention (matches
   # CLAUDE.md VMID 930 and the previous .120 default scheme on 10.1.50.0/24).
+  #
+  # Sizing comes from bootstrap.yml for the same reason the Nomad block above
+  # does: these were hardcoded, so resizing kasm01 in the Proxmox UI was
+  # silently reverted the next time option 1 regenerated terraform.tfvars.
+  # cpu_type = "host" is worth setting on a loaded Kasm host — it exposes the
+  # physical CPU's instruction set instead of the qemu64 baseline.
+  local KASM_CORES KASM_MEMORY KASM_CPU_TYPE
+  KASM_CORES=$(yamlGet "kasm.cores" 2>/dev/null || true)
+  KASM_MEMORY=$(yamlGet "kasm.memory" 2>/dev/null || true)
+  KASM_CPU_TYPE=$(yamlGet "kasm.cpu_type" 2>/dev/null || true)
+  case "$KASM_CORES"    in ''|null) KASM_CORES=4 ;; esac
+  case "$KASM_MEMORY"   in ''|null) KASM_MEMORY=8192 ;; esac
+  case "$KASM_CPU_TYPE" in ''|null) KASM_CPU_TYPE="qemu64" ;; esac
+  info "  Kasm VM:      ${KASM_CORES} cores, ${KASM_MEMORY} MB, cpu ${KASM_CPU_TYPE}"
+
   local KASM_CONFIGS_HCL=""
-  KASM_CONFIGS_HCL="  \"kasm01\" = { vm_id = 930, name = \"kasm01\", ip = \"${BASE_IP}.20\", cores = 4, memory = 8192, disk_size = \"100G\", vm_state = \"running\", target_node = \"${CLUSTER_NODES[0]}\", target_storage = \"${RUNTIME_STORAGE}\" }\n"
+  KASM_CONFIGS_HCL="  \"kasm01\" = { vm_id = 930, name = \"kasm01\", ip = \"${BASE_IP}.20\", cores = ${KASM_CORES}, memory = ${KASM_MEMORY}, sockets = 1, cpu_type = \"${KASM_CPU_TYPE}\", disk_size = \"100G\", vm_state = \"running\", target_node = \"${CLUSTER_NODES[0]}\", target_storage = \"${RUNTIME_STORAGE}\" }\n"
 
   # Build-runner VM (Forgejo Actions, heavy image builds) — single node at
   # BASE.21 / VMID 935, placed on the second cluster node when there is one.
@@ -1024,7 +1059,12 @@ proxmox_api_token = "${BPG_API_TOKEN}"
 # Target node (primary)
 proxmox_target_node = "${PRIMARY_NODE}"
 
+# DNS backend — single knob: "pihole" deploys the DNS LXCs and receives the
+# records; "unifi" deploys neither and reconciles against the controller.
+dns_backend = "$(yq -r '.dns_backend // "pihole"' "${SCRIPT_DIR}/bootstrap.yml" 2>/dev/null | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+
 # Network
+network_cidr             = "${NETWORK_CIDR}"
 network_gateway_address  = "${NETWORK_GATEWAY}"
 network_interface_bridge  = "${NETWORK_BRIDGE}"
 bootstrap_dns            = "${NETWORK_GATEWAY}"
@@ -1136,7 +1176,7 @@ function generatePackerVarsFromBootstrap() {
   fi
 
   # Load service passwords if available
-  local ROOT_PASS="changeme123" SSH_PASS="changeme123" TEMPLATE_PASS="changeme123"
+  local ROOT_PASS="changeme123" TEMPLATE_PASS="changeme123"
   local PASSWORDS_FILE="$CRYPTO_DIR/service-passwords.json"
   if [ -f "$PASSWORDS_FILE" ]; then
     ROOT_PASS=$(jq -r '.packer_root_password // "changeme123"' "$PASSWORDS_FILE")
@@ -1345,9 +1385,34 @@ EOF
     warn "Removing stale vault.auto.tfvars from previous deployment"
     rm -f "$SCRIPT_DIR/terraform/vault.auto.tfvars"
   fi
+  # vault-credentials.json holds the ONLY copy of the unseal key and root
+  # token. Deleting it unconditionally turned a plain re-run of option 1 into
+  # total Vault data loss: initAndUnsealVault then found an initialized Vault
+  # with no key, took its "previous deployment failed" branch, wiped the Raft
+  # store on all three peers and re-initialised. Every secret went with it.
+  #
+  # So only discard it when it cannot be the key to a live Vault, and move it
+  # aside rather than deleting, so even a wrong call here stays recoverable.
   if [ -f "$VAULT_CREDENTIALS_FILE" ]; then
-    warn "Removing stale vault-credentials.json from previous deployment"
-    rm -f "$VAULT_CREDENTIALS_FILE"
+    local _vault_addr _vault_init
+    _vault_addr=$(jq -r '.vault_address // ""' "$VAULT_CREDENTIALS_FILE" 2>/dev/null)
+    _vault_init=""
+    if [ -n "$_vault_addr" ]; then
+      _vault_init=$(curl -sk --connect-timeout 3 --max-time 6 \
+                      "${_vault_addr}/v1/sys/seal-status" 2>/dev/null \
+                    | jq -r '.initialized' 2>/dev/null)
+    fi
+
+    if [ "$_vault_init" = "true" ]; then
+      info "Keeping vault-credentials.json — Vault at $_vault_addr is initialized"
+      info "  and this file holds its only unseal key. Discarding it would force"
+      info "  a wipe-and-reinit and lose every secret."
+    else
+      local _bak="${VAULT_CREDENTIALS_FILE}.bak-$(date -u +%Y%m%dT%H%M%SZ)"
+      warn "Vault at ${_vault_addr:-unknown} is not initialized (${_vault_init:-unreachable})"
+      warn "  Moving vault-credentials.json aside: $(basename "$_bak")"
+      mv -f "$VAULT_CREDENTIALS_FILE" "$_bak" 2>/dev/null || rm -f "$VAULT_CREDENTIALS_FILE"
+    fi
   fi
 
   readBootstrapConfig || return 1

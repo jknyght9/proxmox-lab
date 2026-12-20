@@ -26,7 +26,7 @@ job "vault" {
         command = "/bin/bash"
         args = [
           "-c",
-          "sudo mkdir -p /var/lib/vault-data && sudo chmod 777 /var/lib/vault-data"
+          "sudo mkdir -p /var/lib/vault-data && sudo chmod 777 /var/lib/vault-data && sudo mkdir -p /var/lib/vault-tls && sudo sh -c \"cat /etc/ssl/certs/ca-certificates.crt > /var/lib/vault-tls/ca-bundle.crt; [ -s /var/lib/vault-tls/root_ca.crt ] && cat /var/lib/vault-tls/root_ca.crt >> /var/lib/vault-tls/ca-bundle.crt; chmod 644 /var/lib/vault-tls/ca-bundle.crt\""
         ]
       }
       resources {
@@ -49,7 +49,19 @@ job "vault" {
       env {
         SKIP_CHOWN    = "true"
         VAULT_ADDR    = ${vault_tls_enabled} ? "https://127.0.0.1:8200" : "http://127.0.0.1:8200"
-        SSL_CERT_FILE = "/certs/root_ca.crt"
+        # SSL_CERT_FILE REPLACES the trust store, it does not extend it. Pointing
+        # it at root_ca.crt alone left Vault trusting exactly one certificate and
+        # discarding all ~148 public roots baked into the image, so every outbound
+        # HTTPS call to a publicly-signed host failed with
+        #   tls_post_process_server_certificate:certificate verify failed
+        # That broke OIDC login: Vault could not fetch Authentik's discovery
+        # document once Traefik started serving Let's Encrypt certs. It was only
+        # invisible while Traefik used the internal PKI, where root_ca.crt
+        # happened to be the right single anchor.
+        #
+        # ca-bundle.crt is the host's public roots with the lab root CA appended,
+        # built by the ensure-data-dir prestart, so both work.
+        SSL_CERT_FILE = "/certs/ca-bundle.crt"
       }
 
       config {

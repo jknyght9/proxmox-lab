@@ -8,6 +8,14 @@ job "traefik" {
       port "http" { static = 80 }
       port "https" { static = 443 }
       port "dashboard" { static = 8081 }
+%{ if forgejo_enabled ~}
+      # Raw-TCP entrypoint for Forgejo git-over-SSH. Students connect to
+      # git.${dns_postfix}:2222; Traefik forwards to Forgejo's internal SSH
+      # listener (2224 on nomad03) via the forgejo-ssh TCP router, so the
+      # advertised port works from whichever node holds the Traefik VIP —
+      # Forgejo's host-port 2222 only ever bound on its pinned node (nomad03).
+      port "gitssh" { static = 2222 }
+%{ endif ~}
     }
 
     # Vault integration — each Traefik alloc mints its own wildcard cert
@@ -26,7 +34,7 @@ job "traefik" {
       driver = "docker"
 
       config {
-        image        = "traefik:v3.6.14"
+        image        = "traefik:v3.8.3"
         network_mode = "host"
         dns_servers  = ["${dns_server}"]
 %{ if acme_enabled ~}
@@ -57,6 +65,11 @@ job "traefik" {
           # keeping some slowloris protection (0 would be unlimited).
           "--entrypoints.websecure.transport.respondingTimeouts.readTimeout=2h",
           "--entrypoints.traefik.address=:8081",
+%{ if forgejo_enabled ~}
+          # Forgejo git-SSH: raw TCP, no TLS (the forgejo-ssh router uses
+          # HostSNI(`*`)). Backend is Forgejo's internal 2224 on nomad03.
+          "--entrypoints.gitssh.address=:2222",
+%{ endif ~}
           "--providers.nomad=true",
           "--providers.nomad.endpoint.address=http://127.0.0.1:4646",
           "--providers.nomad.exposedByDefault=false",
@@ -77,9 +90,15 @@ job "traefik" {
           "--certificatesresolvers.acme.acme.dnschallenge.provider=${acme_provider}",
           "--certificatesresolvers.acme.acme.dnschallenge.resolvers=${acme_dns_resolvers}",
           "--entrypoints.websecure.http.tls=true",
-          "--entrypoints.websecure.http.tls.certresolver=acme",
-          "--entrypoints.websecure.http.tls.domains[0].main=${dns_postfix}",
-          "--entrypoints.websecure.http.tls.domains[0].sans=*.${dns_postfix}",
+          # The wildcard is requested through tls.stores.default.
+          # defaultGeneratedCert in the file provider below, NOT through
+          # entrypoint-level http.tls.certresolver/domains. Those apply only to
+          # routers that do not carry their own tls block, and every Nomad job
+          # tags `tls=true`, which makes the provider emit
+          # tls={options: default}. The entrypoint defaults were therefore
+          # skipped for every router, no router ever named the resolver, and
+          # Traefik had no domain to obtain a certificate for: acme.json stayed
+          # 0 bytes and it served CN=TRAEFIK DEFAULT CERT. Verified on v3.6.14.
 %{ endif ~}
         ]
       }
@@ -99,6 +118,28 @@ EOH
         env         = true
         perms       = "0600"
         change_mode = "restart"
+      }
+
+      # ACME's answer to the PKI branch's defaultCertificate. defaultGeneratedCert
+      # asks the resolver for ONE wildcard and installs it as the default cert for
+      # the store, so every router keeps tagging only `tls=true` and still gets a
+      # publicly-trusted cert — and only `<domain>` plus one wildcard appear in
+      # Certificate Transparency, never per-service names.
+      template {
+        data = <<EOH
+tls:
+  stores:
+    default:
+      defaultGeneratedCert:
+        resolver: acme
+        domain:
+          main: "${dns_postfix}"
+          sans:
+            - "*.${dns_postfix}"
+EOH
+        destination = "local/config/tls.yml"
+        perms       = "0644"
+        change_mode = "noop"
       }
 %{ else ~}
       # Wildcard cert (leaf + issuing CA). Lease tied to ttl below; Nomad

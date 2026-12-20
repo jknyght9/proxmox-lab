@@ -39,10 +39,10 @@ Directory: `terraform/services/`
 |---------------|---------|
 | Vault mounts | `secret/` (KV v2), `pki/`, `pki_int/` |
 | Vault auth backends | `jwt-nomad` (Workload Identity Federation) |
-| Vault JWT roles | authentik, samba-ad, backup, lam, netbox, tailscale |
+| Vault JWT roles | authentik, samba-ad, backup, netbox, tailscale |
 | Vault policies | per-service read policies |
 | Vault KV secrets | randomly generated passwords for all services |
-| Nomad jobs | traefik, authentik, samba-ad, uptime-kuma, lam, netbox, backup, tailscale |
+| Nomad jobs | traefik, authentik, samba-ad, uptime-kuma, samadcon, netbox, backup, tailscale |
 | DNS records | custom entries in Pi-hole via SSH |
 | Authentik apps | configured via REST API (Authentik provider has provider bugs) |
 | NAS domain joins | TrueNAS and Synology via REST API |

@@ -229,7 +229,7 @@ Layer 2 Terraform creates these DNS records in Pi-hole:
 | `auth.<dns-suffix>` | Traefik VIP or nomad01 | Authentik |
 | `pihole.<dns-suffix>` | Traefik VIP or nomad01 | Pi-hole admin |
 | `status.<dns-suffix>` | Traefik VIP or nomad01 | Uptime Kuma (if deployed) |
-| `lam.<dns-suffix>` | Traefik VIP or nomad01 | LAM (if deployed) |
+| `samadcon.<dns-suffix>` | Traefik VIP or nomad01 | SAMADCON Samba AD console (if deployed) |
 | `netbox.<dns-suffix>` | Traefik VIP or nomad01 | Netbox (if deployed) |
 | `kasm.<dns-suffix>` | Kasm IP | Direct (if deployed) |
 | `dns-01.<dns-suffix>` | dns-01 IP | Direct |

@@ -5,7 +5,7 @@ variable "docker_name" {
 }
 variable "docker_vmid" {
   type = number
-  default = 9001
+  default = 9801
 }
 variable "nomad_name" {
   type    = string
@@ -13,7 +13,7 @@ variable "nomad_name" {
 }
 variable "nomad_vmid" {
   type    = number
-  default = 9002
+  default = 9802
 }
 variable "template_storage" {
   type        = string
@@ -102,11 +102,11 @@ variable "base_fedora_vmid" {
   default = 9998
 }
 variable "fedora_image_url" {
-  type    = string
-  # Fedora 42 was rotated out of the main releases tree to the archive mirror
-  # (current stable is now F44). Pinned at 42 intentionally; repointed to the
-  # archive host so the URL resolves. Bumping the release is a separate decision.
-  default = "https://archives.fedoraproject.org/pub/archive/fedora/linux/releases/42/Cloud/x86_64/images/Fedora-Cloud-Base-Generic-42-1.1.x86_64.qcow2"
+  type = string
+  # Fedora 44, the current stable at the time of writing (45 is also out).
+  # Fedora has no LTS, so this pin needs a conscious bump roughly twice a year;
+  # an EOL release gets moved to archives.fedoraproject.org and the old URL 404s.
+  default = "https://download.fedoraproject.org/pub/fedora/linux/releases/44/Cloud/x86_64/images/Fedora-Cloud-Base-Generic-44-1.7.x86_64.qcow2"
 }
 variable "base_debian_vmid" {
   type    = number
@@ -121,4 +121,25 @@ variable "base_debian_vmid" {
 variable "debian_image_url" {
   type    = string
   default = "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2"
+}
+
+# Distro versions stamped into the template name and notes. These are PINS: the
+# known-good version a normal rebuild (--dev -> d22/d23) uses. --dev -> d25/d26
+# ask each publisher what is current and override them for one run, so bumping
+# the project's baseline stays a deliberate commit here.
+#
+# The version cannot be read from the image without mounting it, which is not
+# portable across storage backends, so it lives here. The publisher's build id
+# and release date ARE probed at build time - see each build's provenance block.
+variable "ubuntu_version" {
+  type    = string
+  default = "24.04"
+}
+variable "debian_version" {
+  type    = string
+  default = "12"
+}
+variable "fedora_version" {
+  type    = string
+  default = "44"
 }

@@ -15,7 +15,7 @@ Proxmox Lab is an Infrastructure-as-Code project for building a self-hosted home
 
 - Authentik — SSO/identity provider (OAuth2, OIDC, SAML, LDAP proxy)
 - Samba Active Directory — domain controllers for Windows domain joins
-- LDAP Account Manager (LAM) — web UI for managing AD users and groups
+- SAMADCON — Samba AD console with a group-policy editor; each admin signs in with their own AD credentials
 - Kasm Workspaces — browser-based remote desktop / virtual desktop infrastructure
 - Netbox — infrastructure inventory (auto-populated, UniFi integration)
 - Uptime Kuma — service health monitoring dashboard

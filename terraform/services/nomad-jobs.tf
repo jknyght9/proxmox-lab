@@ -28,6 +28,9 @@ resource "nomad_job" "traefik" {
     acme_email         = var.traefik_acme_email
     acme_ca_server     = local.acme_ca_server
     acme_dns_resolvers = var.traefik_acme_dns_resolvers
+
+    # Open the git-SSH TCP entrypoint (:2222) only when Forgejo is deployed.
+    forgejo_enabled = var.deploy_forgejo
   })
   detach = false
 }
@@ -44,7 +47,10 @@ resource "nomad_job" "authentik" {
   ]
 
   jobspec = templatefile("${path.module}/templates/authentik.nomad.hcl.tpl", {
-    dns_postfix = var.dns_postfix
+    dns_postfix         = var.dns_postfix
+    authentik_subdomain = var.authentik_subdomain
+    # Gates the CA-bundle override — see the template.
+    acme_enabled = local.acme_active
   })
   detach = false
 
@@ -95,21 +101,38 @@ resource "nomad_job" "uptime_kuma" {
   detach = false
 }
 
-resource "nomad_job" "lam" {
-  count = var.deploy_lam ? 1 : 0
+# SAMADCON - the Samba AD console that replaces LAM.
+#
+# No vault_policy / vault_jwt_auth_backend_role in depends_on, and no vault
+# stanza in the jobspec: it holds no service account and reads no secret.
+# Each administrator signs in with their own AD credentials.
+resource "nomad_job" "samadcon" {
+  count = var.deploy_samadcon ? 1 : 0
   depends_on = [
-    vault_policy.lam,
-    vault_jwt_auth_backend_role.lam,
-    vault_kv_secret_v2.cluster_config,
-    null_resource.nomad_vault_config,
-    null_resource.lam_bootstrap,
-    nomad_csi_volume_registration.lam_config,
-    nomad_csi_volume_registration.lam_profile,
-    nomad_csi_volume_registration.lam_session,
+    nomad_csi_volume_registration.samadcon_tls,
+    nomad_csi_volume_registration.samadcon_data,
+    nomad_csi_volume_registration.samadcon_logs,
   ]
 
-  jobspec = templatefile("${path.module}/templates/lam.nomad.hcl.tpl", {
-    dns_postfix = var.dns_postfix
+  jobspec = templatefile("${path.module}/templates/samadcon.nomad.hcl.tpl", {
+    dns_postfix    = var.dns_postfix
+    samadcon_image = var.samadcon_image
+    ad_realm_upper = upper(local.samadcon_realm_effective)
+    ad_realm_lower = lower(local.samadcon_realm_effective)
+
+    # The DCs it talks to, and the resolvers it uses. IPs rather than names:
+    # the docs allow either and the DC's own name is read from its rootDSE,
+    # so this works even before a replica's host record has replicated.
+    # _effective honours the parallel-run override (var.samadcon_dc_hosts).
+    dc_hosts    = join(",", local.samadcon_dc_hosts_effective)
+    dns_servers = join(", ", [for ip in local.samadcon_dc_hosts_effective : "\"${ip}\""])
+
+    # Every Nomad node, because Traefik is a system job and any of them may
+    # be the hop in front, plus the CNI bridge gateway, which is the source
+    # address a connection arrives from when Traefik and this alloc are on
+    # the same node. 172.26.64.1 is Nomad's default bridge_network_subnet
+    # gateway; this cluster does not override it.
+    trusted_proxies = join(",", concat(values(var.nomad_node_ips), ["172.26.64.1"]))
   })
   detach = false
 }
@@ -137,6 +160,8 @@ resource "nomad_job" "netbox" {
     # Python set literal of the AD groups that get NetBox admin (staff+superuser);
     # everyone else who can reach NetBox gets the read-only object permission.
     sso_admin_groups_py = "{${join(", ", [for g in var.sso_admin_groups : "\"${g}\""])}}"
+    # Gates the CA-bundle override — see the template.
+    acme_enabled = local.acme_active
   })
   detach = false
 
@@ -162,6 +187,8 @@ resource "nomad_job" "forgejo" {
 
   jobspec = templatefile("${path.module}/templates/forgejo.nomad.hcl.tpl", {
     dns_postfix = var.dns_postfix
+    # Gates the CA-bundle override — see the template.
+    acme_enabled = local.acme_active
   })
   detach = false
 
@@ -185,7 +212,8 @@ resource "nomad_job" "kaneo" {
   ]
 
   jobspec = templatefile("${path.module}/templates/kaneo.nomad.hcl.tpl", {
-    dns_postfix = var.dns_postfix
+    dns_postfix         = var.dns_postfix
+    authentik_subdomain = var.authentik_subdomain
   })
   detach = false
 
@@ -276,6 +304,8 @@ resource "nomad_job" "forgejo_runner" {
 
   jobspec = templatefile("${path.module}/templates/forgejo-runner.nomad.hcl.tpl", {
     dns_postfix = var.dns_postfix
+    # Gates the CA-bundle override — see the template.
+    acme_enabled = local.acme_active
   })
   detach = false
 
@@ -342,6 +372,8 @@ resource "nomad_job" "pulse" {
   jobspec = templatefile("${path.module}/templates/pulse.nomad.hcl.tpl", {
     dns_postfix = var.dns_postfix
     pulse_image = var.pulse_image
+    # Gates the CA-bundle override — see the template.
+    acme_enabled = local.acme_active
   })
   detach = false
 
@@ -368,6 +400,8 @@ resource "nomad_job" "unifi_dns" {
     unifi_site               = var.unifi_site
     unifi_dns_backend_image  = var.unifi_dns_backend_image
     unifi_dns_frontend_image = var.unifi_dns_frontend_image
+    # Drives whether the task replaces its CA bundle — see the template.
+    acme_enabled = local.acme_active
   })
   detach = false
 
@@ -430,8 +464,11 @@ resource "nomad_job" "profile_reconciler" {
 # See plans/serene-brewing-cray.md for migration arc.
 
 resource "nomad_job" "csi_controller" {
-  count      = var.deploy_csi ? 1 : 0
-  depends_on = [null_resource.nas_share]
+  count = var.deploy_csi ? 1 : 0
+  # nomad_vault_config restarts the Nomad agents. Without this edge Terraform
+  # applies this job in parallel with that restart and fails with
+  #   dial tcp <node>:4646: connect: connection refused
+  depends_on = [null_resource.nas_share, null_resource.nomad_vault_config]
 
   jobspec = templatefile("${path.module}/templates/csi-controller.nomad.hcl.tpl", {
     csi_driver_nfs_version = var.csi_driver_nfs_version
@@ -441,7 +478,7 @@ resource "nomad_job" "csi_controller" {
 
 resource "nomad_job" "csi_node" {
   count      = var.deploy_csi ? 1 : 0
-  depends_on = [nomad_job.csi_controller]
+  depends_on = [nomad_job.csi_controller, null_resource.nomad_vault_config]
 
   jobspec = templatefile("${path.module}/templates/csi-node.nomad.hcl.tpl", {
     csi_driver_nfs_version = var.csi_driver_nfs_version
