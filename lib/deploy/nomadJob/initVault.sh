@@ -145,7 +145,25 @@ function writeServicesTfvars() {
   if declare -f _labResolverTarget >/dev/null 2>&1; then
     DNS_SERVER_IP=$(_labResolverTarget 2>/dev/null | cut -d'|' -f1)
   fi
-  if [ -z "$DNS_SERVER_IP" ]; then
+  if [ -z "$DNS_SERVER_IP" ] || [ "$DNS_SERVER_IP" = "null" ]; then
+    # Standalone run: _labResolverTarget() (setup.sh) isn't sourced here, so apply
+    # the same rule inline rather than fall straight through to dns_primary_ipv4 —
+    # which is always the Pi-hole VIP (BASE.4) and answers nothing under
+    # dns_backend=unifi, where no Pi-hole LXC is deployed. Follow whatever DNS
+    # provider the operator configured.
+    local DNS_BACKEND_CHOICE
+    DNS_BACKEND_CHOICE=$(yq -r '.dns_backend // "pihole"' "${SCRIPT_DIR}/bootstrap.yml" 2>/dev/null \
+                         | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+    if [ "$DNS_BACKEND_CHOICE" = "unifi" ]; then
+      # Records live on UniFi (network DNS) — explicit network.dns wins, else the
+      # gateway, which is where the controller serves them.
+      DNS_SERVER_IP=$(yq -r '.network.dns // ""' "${SCRIPT_DIR}/bootstrap.yml" 2>/dev/null)
+      [ -z "$DNS_SERVER_IP" ] || [ "$DNS_SERVER_IP" = "null" ] && \
+        DNS_SERVER_IP=$(yq -r '.network.gateway // ""' "${SCRIPT_DIR}/bootstrap.yml" 2>/dev/null)
+    fi
+  fi
+  if [ -z "$DNS_SERVER_IP" ] || [ "$DNS_SERVER_IP" = "null" ]; then
+    # Pi-hole backend (default) or last resort: the deployed Pi-hole VIP.
     DNS_SERVER_IP=$(sed -n 's/^dns_primary_ipv4.*=.*"\(.*\)"/\1/p' "${SCRIPT_DIR}/terraform/terraform.tfvars" 2>/dev/null || true)
   fi
 

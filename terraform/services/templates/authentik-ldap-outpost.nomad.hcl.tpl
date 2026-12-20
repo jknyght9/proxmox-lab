@@ -18,7 +18,7 @@ job "authentik-ldap" {
       }
 
       env {
-        AUTHENTIK_HOST     = "https://auth.${dns_postfix}"
+        AUTHENTIK_HOST     = "https://${authentik_subdomain}.${dns_postfix}"
         AUTHENTIK_TOKEN    = "${outpost_token}"
         AUTHENTIK_INSECURE = "true"
       }

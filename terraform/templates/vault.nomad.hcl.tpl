@@ -70,11 +70,11 @@ job "vault" {
         privileged   = true
         args         = ["server", "-config=/local/vault.hcl"]
         # Bake internal FQDNs into the container's /etc/hosts so OIDC
-        # discovery (https://auth.<domain>/...) and self-referential
-        # callbacks work even when host DNS hasn't switched to Pi-hole.
+        # discovery (https://login.<domain>/...) and self-referential
+        # callbacks work even when host DNS hasn't switched to the lab resolver.
         extra_hosts = [
           "vault.${dns_postfix}:${internal_vip_ip}",
-          "auth.${dns_postfix}:${internal_vip_ip}",
+          "login.${dns_postfix}:${internal_vip_ip}",
           "traefik.${dns_postfix}:${internal_vip_ip}",
         ]
         volumes = [

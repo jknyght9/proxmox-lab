@@ -100,7 +100,7 @@ EOH
         force_pull   = true # :latest tag — pull rebuilt image on each placement
       }
 
-      # Internal root CA so OIDC discovery against auth.<postfix> validates TLS.
+      # Internal root CA so OIDC discovery against login.<postfix> validates TLS.
       template {
         data        = <<EOH
 {{ with secret "pki/cert/ca" }}{{ .Data.certificate }}{{ end }}
@@ -133,7 +133,7 @@ CORS_ORIGINS='["https://unifi-dns.${dns_postfix}"]'
 # NO CA override with ACME on. Both of these REPLACE the trust store rather than
 # extending it, so pointing them at root_ca.crt left this container trusting one
 # certificate and discarding the stock certifi roots — every OIDC call to
-# auth.${dns_postfix} then died with
+# login.${dns_postfix} then died with
 #   [SSL: CERTIFICATE_VERIFY_FAILED] unable to get local issuer certificate
 # and /api/auth/login returned 500. With ACME the lab's endpoints carry publicly
 # trusted certs, so the image's own bundle is the correct one. Proven in place:

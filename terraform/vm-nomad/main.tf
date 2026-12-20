@@ -308,19 +308,27 @@ resource "null_resource" "nomad_restart" {
   }
 }
 
-# Step 5a: Point each Nomad VM at the Pi-hole DNS resolver. Cloud-init
-# uses gateway DNS so apt/acme can run on first boot (before Pi-hole
-# exists), but post-deploy we want internal DNS so vault.<domain>,
-# auth.<domain>, etc. resolve — Nomad's Vault fingerprint and JWT login
-# both require it. Gateway is kept as fallback in case Pi-hole is down.
+# Step 5a: Point each Nomad VM at the lab resolver. Cloud-init uses gateway DNS
+# so apt/acme can run on first boot (before internal DNS exists), but post-deploy
+# we want the configured DNS provider so vault.<domain>, login.<domain>, etc.
+# resolve — Nomad's Vault fingerprint and JWT login both require it, and so does
+# Traefik's ACME client reaching Let's Encrypt. The resolver follows dns_backend
+# (dns_resolver_ip): the Pi-hole VIP, or network.dns/gateway under the unifi
+# backend. Gateway is kept as a fallback nameserver.
 locals {
-  pihole_netplan_yaml = <<-NETPLAN
+  # Prefer the backend-aware resolver; fall back to dns_primary_ip so callers that
+  # predate dns_resolver_ip are unchanged. distinct/compact collapse a doubled
+  # entry when the resolver IS the gateway (unifi without an explicit network.dns).
+  dns_resolver_effective = coalesce(var.dns_resolver_ip, var.dns_primary_ip)
+  dns_netplan_servers    = distinct(compact([local.dns_resolver_effective, var.network_gateway]))
+
+  lab_netplan_yaml = <<-NETPLAN
     network:
       version: 2
       ethernets:
         eth0:
           nameservers:
-            addresses: [${var.dns_primary_ip}, ${var.network_gateway}]
+            addresses: [${join(", ", local.dns_netplan_servers)}]
             search: [${var.dns_postfix}]
   NETPLAN
 }
@@ -358,17 +366,17 @@ resource "null_resource" "hosts_template_override" {
       # under manage_etc_hosts:true; --frequency always forces re-run.
       "sudo cloud-init single --name cc_update_etc_hosts --frequency always 2>/dev/null || sudo cloud-init single --name update_etc_hosts --frequency always",
       "echo '[+] /etc/hosts regenerated on ${each.value.name}'",
-      "getent hosts vault.${var.dns_postfix} auth.${var.dns_postfix} traefik.${var.dns_postfix}",
+      "getent hosts vault.${var.dns_postfix} login.${var.dns_postfix} traefik.${var.dns_postfix}",
     ]
   }
 }
 
 resource "null_resource" "nomad_dns_switch" {
-  for_each   = var.dns_primary_ip != "" ? var.vm_configs : {}
+  for_each   = local.dns_resolver_effective != "" ? var.vm_configs : {}
   depends_on = [null_resource.nomad_restart]
 
   triggers = {
-    yaml = local.pihole_netplan_yaml
+    yaml = local.lab_netplan_yaml
   }
 
   connection {
@@ -379,16 +387,19 @@ resource "null_resource" "nomad_dns_switch" {
   }
 
   provisioner "file" {
-    content     = local.pihole_netplan_yaml
-    destination = "/tmp/99-pihole-dns.yaml"
+    content     = local.lab_netplan_yaml
+    destination = "/tmp/99-lab-dns.yaml"
   }
 
   provisioner "remote-exec" {
     inline = [
-      "sudo install -m 600 -o root -g root /tmp/99-pihole-dns.yaml /etc/netplan/99-pihole-dns.yaml",
-      "rm /tmp/99-pihole-dns.yaml",
+      "sudo install -m 600 -o root -g root /tmp/99-lab-dns.yaml /etc/netplan/99-lab-dns.yaml",
+      "rm /tmp/99-lab-dns.yaml",
+      # Remove the legacy Pi-hole-named drop-in so a VM provisioned before this
+      # change doesn't keep a stale resolver that overrides the new file.
+      "sudo rm -f /etc/netplan/99-pihole-dns.yaml",
       "sudo netplan apply",
-      "echo '[+] DNS switched to Pi-hole (${var.dns_primary_ip}) on ${each.value.name}'",
+      "echo '[+] DNS pointed at ${local.dns_resolver_effective} on ${each.value.name}'",
     ]
   }
 }

@@ -408,16 +408,14 @@ variable "samadcon_realm" {
   default     = ""
 }
 
-# Public subdomain label for the Authentik host (auth.<dns_postfix> ->
-# <authentik_subdomain>.<dns_postfix>). Default "auth" keeps the repo
-# site-agnostic; the overlay sets "login" at the public-DNS/cert flip so the
-# Kerberos-realm move stays decoupled from the hostname move. Consumed by
-# dns-records.tf, authentik-apps.tf (OIDC endpoints), and the authentik /
-# authentik-ldap-outpost / kaneo jobspecs.
+# Public subdomain label for the Authentik host
+# (<authentik_subdomain>.<dns_postfix>). Default "login"; override per site if a
+# different label is wanted. Consumed by dns-records.tf, authentik-apps.tf (OIDC
+# endpoints), and the authentik / authentik-ldap-outpost / kaneo jobspecs.
 variable "authentik_subdomain" {
   type        = string
-  description = "Subdomain label for the Authentik host, e.g. auth or login."
-  default     = "auth"
+  description = "Subdomain label for the Authentik host, e.g. login or auth."
+  default     = "login"
 }
 
 variable "samadcon_dc_hosts" {

@@ -89,6 +89,19 @@ job "traefik" {
           "--certificatesresolvers.acme.acme.dnschallenge=true",
           "--certificatesresolvers.acme.acme.dnschallenge.provider=${acme_provider}",
           "--certificatesresolvers.acme.acme.dnschallenge.resolvers=${acme_dns_resolvers}",
+          # DNS-01 for a lab domain that is ALSO an internal (AD/split-horizon)
+          # zone, on a network that transparently redirects outbound :53 to the
+          # internal resolver: NO in-cluster lookup (authoritative OR recursive,
+          # even @1.1.1.1) can see the _acme-challenge TXT lego writes at the
+          # PUBLIC provider — every query resolves <domain>'s NS to the internal
+          # DCs, which lack the record. So disable lego's propagation checks and
+          # instead wait a fixed delay for the public provider to propagate, then
+          # let the ACME CA validate from the public internet (the only vantage
+          # point that sees the record). The delay is load-bearing: without it
+          # lego notifies the CA immediately (wait=0) and the wildcard authz hits
+          # NXDOMAIN before the TXT has propagated (the apex may pass by luck).
+          "--certificatesresolvers.acme.acme.dnschallenge.propagation.disablechecks=true",
+          "--certificatesresolvers.acme.acme.dnschallenge.propagation.delaybeforechecks=120s",
           "--entrypoints.websecure.http.tls=true",
           # The wildcard is requested through tls.stores.default.
           # defaultGeneratedCert in the file provider below, NOT through

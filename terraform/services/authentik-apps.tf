@@ -549,6 +549,28 @@ resource "null_resource" "authentik_apps" {
       set -e
       %{endif}
 
+      # Wait for ${var.authentik_subdomain}.${var.dns_postfix} to serve a
+      # publicly-trusted cert before configuring Vault OIDC. On a first ACME
+      # issuance Traefik obtains the cert asynchronously (DNS-01 + a propagation
+      # delay), which can lag this provisioner by a few minutes. Vault validates
+      # the discovery URL at config time against its system trust (public roots),
+      # so configuring it while Traefik still serves the untrusted default cert
+      # fails the apply with "error checking oidc discovery URL". Poll WITHOUT -k
+      # (we want the public-trust check to be the gate) until the discovery
+      # document verifies, up to ~6 minutes; then proceed. If it never becomes
+      # trusted (e.g. ACME is disabled and the internal cert is in play), fall
+      # through and let the config write below fail loudly with the real reason.
+      OIDC_DISCO="https://${var.authentik_subdomain}.${var.dns_postfix}/application/o/vault/.well-known/openid-configuration"
+      echo "[*] Waiting for a trusted TLS cert on ${var.authentik_subdomain}.${var.dns_postfix}..."
+      i=0
+      while [ $i -lt 72 ]; do
+        if curl -sf --max-time 5 "$OIDC_DISCO" >/dev/null 2>&1; then
+          echo "[+] Discovery endpoint reachable with a trusted cert."
+          break
+        fi
+        i=$((i + 1)); sleep 5
+      done
+
       # --- Configure Vault OIDC auth backend ---
       echo '[+] Configuring Vault OIDC SSO...'
       VAULT_OIDC_SECRET=$(curl -sk -H "Authorization: Bearer $TOKEN" "$API/providers/oauth2/" | \
