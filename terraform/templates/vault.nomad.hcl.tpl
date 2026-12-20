@@ -4,6 +4,20 @@ job "vault" {
   # Each instance is a Raft peer. No hostname constraint, no count.
   type = "system"
 
+  # Pace the rolling restart so only ONE raft peer is ever replaced at a time.
+  # A redeployed Vault starts SEALED (no auto-unseal), and the health check
+  # below treats sealed as healthy, so without this stanza Nomad would replace
+  # all peers at once and seal the whole cluster. max_parallel=1 plus a
+  # min_healthy_time dwell keeps >=2 peers serving while each restarted node is
+  # unsealed before the next is touched. Critical during a dns_postfix cutover
+  # (leader_tls_servername changes), but correct for every Vault redeploy.
+  update {
+    max_parallel     = 1
+    min_healthy_time  = "25s"
+    healthy_deadline  = "3m"
+    auto_revert      = false
+  }
+
   group "vault" {
     network {
       mode = "host"

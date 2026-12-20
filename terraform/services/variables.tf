@@ -27,6 +27,18 @@ variable "dns_postfix" {
   description = "Domain suffix for all services (e.g., mylab.lan)"
 }
 
+variable "vault_cert_transition_domains" {
+  type        = list(string)
+  default     = []
+  description = <<-EOT
+    Extra domains to add as SANs on the Vault listener cert during a
+    dns_postfix cutover, so raft TLS keeps validating across a rolling Vault
+    redeploy (the L1 leader_tls_servername flips with dns_postfix). Set to the
+    OLD domain (e.g. ["iotvf.lab"]) for the duration of the cutover, then back
+    to [] and reissue to drop the stale names. Empty in steady state.
+  EOT
+}
+
 variable "nomad_node_ips" {
   type        = map(string)
   description = "Map of Nomad node names to IPs (e.g., {nomad01 = \"10.1.50.114\"})"
