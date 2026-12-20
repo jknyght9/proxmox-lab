@@ -53,7 +53,7 @@ job "pulse" {
       }
 
       # Root CA cert pulled from Vault PKI at render time so Pulse (Go) can
-      # validate the OIDC issuer's HTTPS (auth.${dns_postfix}, served with the
+      # validate the OIDC issuer's HTTPS (login.${dns_postfix}, served with the
       # internal PKI cert). Go's crypto/x509 honors SSL_CERT_FILE (set below).
       template {
         data        = <<EOH
@@ -78,7 +78,7 @@ PULSE_AUTH_PASS={{ .Data.data.admin_password }}
 {{ end }}
 # NOTE: OIDC/SSO is NOT configured via env vars — Pulse 6.4.5 ignores the
 # OIDC_* env (legacy single-provider) and has no env field for the CA bundle it
-# needs to trust auth.${dns_postfix}'s internal cert. SSO is configured through
+# needs to trust login.${dns_postfix}'s internal cert. SSO is configured through
 # the Pulse API instead (null_resource.pulse_config in pulse-config.tf), which
 # sets caBundle to the root_ca.crt rendered below. SSL_CERT_FILE still points
 # Pulse's own outbound TLS at the internal CA.

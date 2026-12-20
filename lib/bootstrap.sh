@@ -951,6 +951,21 @@ function generateTfvarsFromBootstrap() {
   CIDR_MASK=$(echo "$NETWORK_CIDR" | grep -oE '[0-9]+$')
   local DNS_PRIMARY="${BASE_IP}.4"
 
+  # Resolver the lab's hosts and Nomad-VM containers should point at — follows
+  # dns_backend, the same rule as setup.sh _labResolverTarget(). Default (pihole)
+  # → the Pi-hole VIP; unifi → network.dns (else the gateway), since with the
+  # UniFi backend no Pi-hole LXC is deployed and its VIP answers nothing. Emitted
+  # as dns_resolver_ipv4 and consumed by the vm-nomad netplan switch so the
+  # durable host resolver tracks whatever DNS provider the operator configured.
+  local DNS_BACKEND_CHOICE DNS_RESOLVER
+  DNS_BACKEND_CHOICE=$(yq -r '.dns_backend // "pihole"' "${SCRIPT_DIR}/bootstrap.yml" 2>/dev/null \
+                       | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+  if [ "$DNS_BACKEND_CHOICE" = "unifi" ]; then
+    DNS_RESOLVER="${NETWORK_DNS:-$NETWORK_GATEWAY}"
+  else
+    DNS_RESOLVER="$DNS_PRIMARY"
+  fi
+
   # Build node IP map
   local NODE_IPS_HCL=""
   for i in "${!CLUSTER_NODES[@]}"; do
@@ -1072,6 +1087,8 @@ bootstrap_dns            = "${NETWORK_GATEWAY}"
 # DNS
 dns_postfix     = "${DNS_POSTFIX}"
 dns_primary_ipv4 = "${DNS_PRIMARY}"
+# Active resolver per dns_backend (pihole VIP, or network.dns/gateway for unifi).
+dns_resolver_ipv4 = "${DNS_RESOLVER}"
 
 # Storage
 template_storage = "${TEMPLATE_STORAGE}"

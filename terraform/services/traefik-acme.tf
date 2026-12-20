@@ -17,12 +17,21 @@ locals {
     "https://acme-v02.api.letsencrypt.org/directory"
   )
 
-  # Only meaningful when the resolver is on AND credentials were supplied.
-  acme_active = var.traefik_acme_enabled && length(var.traefik_acme_credentials) > 0
+  # Credentials come from exactly one of two sources: an inline map (written to
+  # secret/traefik-acme below) or that same secret pre-placed in Vault by the
+  # operator (read by Traefik's existing template stanza, never seen by
+  # Terraform).
+  acme_creds_inline = length(var.traefik_acme_credentials) > 0
+  acme_creds_vault  = var.traefik_acme_credentials_in_vault
+
+  # Only meaningful when the resolver is on AND a credential source was supplied.
+  acme_active = var.traefik_acme_enabled && (local.acme_creds_inline || local.acme_creds_vault)
 }
 
 resource "vault_kv_secret_v2" "traefik_acme" {
-  count = local.acme_active ? 1 : 0
+  # Only when credentials are given inline. With the Vault-path source the
+  # secret already exists and Terraform must not read or rewrite it.
+  count = var.traefik_acme_enabled && local.acme_creds_inline ? 1 : 0
   mount = vault_mount.secret.path
   name  = "traefik-acme"
 
@@ -45,8 +54,12 @@ resource "null_resource" "traefik_acme_validation" {
       error_message = "traefik_acme_enabled is set but traefik_acme.email is empty. Public ACME CAs require an account email."
     }
     precondition {
-      condition     = length(var.traefik_acme_credentials) > 0
-      error_message = "traefik_acme_enabled is set but traefik_acme.credentials is empty. Supply the provider's env vars, e.g. CF_DNS_API_TOKEN for cloudflare."
+      condition     = local.acme_creds_inline || local.acme_creds_vault
+      error_message = "traefik_acme_enabled is set but no credential source was given. Supply traefik_acme.credentials (e.g. CF_DNS_API_TOKEN for cloudflare), or set traefik_acme.credentials_in_vault after placing that secret at secret/traefik-acme."
+    }
+    precondition {
+      condition     = !(local.acme_creds_inline && local.acme_creds_vault)
+      error_message = "Set exactly one credential source: traefik_acme.credentials (inline) OR traefik_acme.credentials_in_vault (operator-placed at secret/traefik-acme), not both."
     }
   }
 }

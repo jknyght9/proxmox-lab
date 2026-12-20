@@ -5,7 +5,7 @@
 # both pinned to a single node, state on CSI/NFS volumes (snapshotted on the
 # cluster_state NAS), secrets via Vault WIF, HTTP fronted by Traefik with a
 # Vault-PKI wildcard cert, and the internal root CA mounted so Forgejo trusts
-# internal HTTPS (OIDC discovery against auth.<postfix>).
+# internal HTTPS (OIDC discovery against login.<postfix>).
 #
 # Pinned to nomad03 (same node as netbox). Host networking is used, so every
 # static port here must stay clear of the other services co-located on nomad03
@@ -25,7 +25,7 @@
 # here — it is created post-deploy with:
 #   forgejo admin auth add-oauth --name authentik --provider openidConnect \
 #     --key forgejo --secret <secret/forgejo-oidc> \
-#     --auto-discover-url https://auth.<postfix>/application/o/forgejo/.well-known/openid-configuration
+#     --auto-discover-url https://login.<postfix>/application/o/forgejo/.well-known/openid-configuration
 # The redirect URI registered in Authentik is
 #   https://git.<postfix>/user/oauth2/authentik/callback
 # which matches Forgejo's /user/oauth2/<AuthName>/callback convention for the
@@ -146,7 +146,7 @@ EOH
 
       # Root CA cert pulled from Vault at template-render time so Forgejo
       # (Go net/http, respects SSL_CERT_FILE) trusts internal HTTPS when it
-      # talks to auth.<postfix> for OIDC discovery. git uses GIT_SSL_CAINFO.
+      # talks to login.<postfix> for OIDC discovery. git uses GIT_SSL_CAINFO.
       template {
         data        = <<EOH
 {{ with secret "pki/cert/ca" }}{{ .Data.certificate }}{{ end }}
