@@ -63,6 +63,44 @@ resource "nomad_csi_volume_registration" "uptime_kuma" {
   }
 }
 
+# --- ssp (rate-limit DB + audit log) -----------------------------------------
+# One volume, two subpaths (ratelimit/, audit.log). The job's chown-state
+# prestart hands it to www-data (uid 33). Source name must match the job's
+# volume "state" { source = "ssp-state" }.
+resource "nomad_csi_volume_registration" "ssp_state" {
+  count = var.deploy_csi && var.deploy_ssp ? 1 : 0
+
+  depends_on = [
+    nomad_job.csi_controller,
+    nomad_job.csi_node,
+    null_resource.nas_share,
+  ]
+
+  plugin_id   = "nfs"
+  volume_id   = "ssp-state"
+  name        = "ssp-state"
+  external_id = "${local.csi_server}#${local.csi_share_path["ssp-state"]}#"
+
+  capability {
+    access_mode     = "multi-node-multi-writer"
+    attachment_mode = "file-system"
+  }
+
+  parameters = {
+    server = local.csi_server
+    share  = local.csi_share_path["ssp-state"]
+  }
+  context = {
+    server = local.csi_server
+    share  = local.csi_share_path["ssp-state"]
+  }
+
+  mount_options {
+    fs_type     = "nfs"
+    mount_flags = ["nfsvers=4.1", "hard"]
+  }
+}
+
 # --- authentik (Postgres + media/branding) ------------------------------------
 resource "nomad_csi_volume_registration" "authentik_pg" {
   count = var.deploy_csi && var.deploy_authentik ? 1 : 0

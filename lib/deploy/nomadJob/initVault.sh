@@ -231,6 +231,7 @@ function writeServicesTfvars() {
   PREV_DEPLOY_AUTHENTIK=$(_preserve_bool "deploy_authentik"   "false")
   PREV_DEPLOY_SAMBA_AD=$(_preserve_bool  "deploy_samba_ad"    "false")
   PREV_DEPLOY_SAMADCON=$(_preserve_bool  "deploy_samadcon"    "false")
+  PREV_DEPLOY_SSP=$(_preserve_bool       "deploy_ssp"         "false")
   PREV_DEPLOY_UPTIME_KUMA=$(_preserve_bool "deploy_uptime_kuma" "false")
   PREV_DEPLOY_NETBOX=$(_preserve_bool    "deploy_netbox"      "false")
   PREV_DEPLOY_TAILSCALE=$(_preserve_bool "deploy_tailscale"   "false")
@@ -339,6 +340,7 @@ deploy_dns_records = ${PREV_DEPLOY_DNS_RECORDS}
 deploy_authentik   = ${PREV_DEPLOY_AUTHENTIK}
 deploy_samba_ad    = ${PREV_DEPLOY_SAMBA_AD}
 deploy_samadcon    = ${PREV_DEPLOY_SAMADCON}
+deploy_ssp         = ${PREV_DEPLOY_SSP}
 deploy_uptime_kuma = ${PREV_DEPLOY_UPTIME_KUMA}
 deploy_netbox      = ${PREV_DEPLOY_NETBOX}
 deploy_tailscale   = ${PREV_DEPLOY_TAILSCALE}

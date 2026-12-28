@@ -197,6 +197,19 @@ locals {
       }
     } : {},
 
+    # SSP is deliberately NOT behind authentik@file (users reset passwords while
+    # logged out), so unlike SAMADCON it answers 200 directly — a redirect here
+    # would mean something is wrong.
+    var.deploy_ssp ? {
+      ssp = {
+        name                  = "SSP"
+        url                   = "https://passwd.${var.dns_postfix}/"
+        description           = "Self-service password portal through Traefik (200, no SSO gate)"
+        ignore_tls            = true
+        accepted_status_codes = ["200-299"]
+      }
+    } : {},
+
     # Kasm is a Layer 1 VM, not a Nomad job, so it is gated on its IP being
     # set rather than on a deploy_* flag. /api/__healthcheck is Kasm's own
     # endpoint and needs no credentials.

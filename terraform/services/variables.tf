@@ -170,6 +170,18 @@ variable "samadcon_image" {
   default     = "ghcr.io/onlinecrash24/samadcon:0.6.38"
 }
 
+variable "deploy_ssp" {
+  type        = bool
+  description = "LTB Self-Service-Password portal (AD change-only, no SSO gate). Part of the AD package."
+  default     = false
+}
+
+variable "ssp_image" {
+  type        = string
+  description = "SSP container image. Pin an exact version - :latest silently moves (same rule as uptime-kuma/samadcon)."
+  default     = "ltbproject/self-service-password:1.8.2"
+}
+
 variable "deploy_netbox" {
   type        = bool
   description = "Deploy Netbox inventory management"

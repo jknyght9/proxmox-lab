@@ -137,6 +137,43 @@ resource "nomad_job" "samadcon" {
   detach = false
 }
 
+# SSP — LTB Self-Service-Password (AD change-only portal, part of the AD
+# package). Reads a dedicated read-only bind account + token keyphrase from
+# Vault at secret/data/ssp/service-account via WIF (role "ssp"). Binds the
+# SAME realm/DCs SAMADCON manages (local.ssp_*_effective), not var.ad_realm.
+# Intentionally NO authentik@file middleware: see the template header.
+resource "nomad_job" "ssp" {
+  count = var.deploy_ssp ? 1 : 0
+  depends_on = [
+    vault_policy.ssp,
+    vault_jwt_auth_backend_role.ssp,
+    vault_kv_secret_v2.ssp_service_account,
+    null_resource.ssp_bind_account,
+    null_resource.nomad_vault_config,
+    nomad_csi_volume_registration.ssp_state,
+  ]
+
+  jobspec = templatefile("${path.module}/templates/ssp.nomad.hcl.tpl", {
+    dns_postfix    = var.dns_postfix
+    ssp_image      = var.ssp_image
+    ad_realm_lower = lower(local.ssp_realm_effective)
+    ldap_url       = local.ssp_ldap_url
+    bind_dn        = local.ssp_bind_dn
+    ldap_base      = local.ssp_base_dn
+
+    # IPs rather than names: the DCs serve the AD zone and the job resolves
+    # dcNN.<realm> through them. _effective honours the parallel-run override.
+    dns_servers = join(", ", [for ip in local.ssp_dc_hosts_effective : "\"${ip}\""])
+  })
+  detach = false
+
+  # First run pulls the SSP image. Modest; 10m is ample.
+  timeouts {
+    create = "10m"
+    update = "10m"
+  }
+}
+
 # Removed: nomad_job.backup. The explicit tar+pg_dump backup Nomad job
 # was replaced in Phase 2/3 by ZFS snapshots on the cluster_state NAS
 # (configured via storage.snapshots in bootstrap.yml). See

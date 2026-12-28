@@ -52,6 +52,9 @@ locals {
     # Uptime Kuma status page (behind Traefik) — only when deployed
     var.deploy_uptime_kuma ? ["${local.traefik_ip} status status.${var.dns_postfix}"] : [],
 
+    # SSP self-service password portal (behind Traefik) — only when deployed
+    var.deploy_ssp ? ["${local.traefik_ip} passwd passwd.${var.dns_postfix}"] : [],
+
     # Kasm (direct IP, not behind Traefik)
     var.kasm_ip != "" ? ["${var.kasm_ip} kasm kasm.${var.dns_postfix}"] : [],
 
