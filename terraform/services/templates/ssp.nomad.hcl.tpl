@@ -241,7 +241,11 @@ EOTPL
           "traefik.http.routers.ssp.rule=Host(`passwd.${dns_postfix}`)",
           "traefik.http.routers.ssp.entrypoints=websecure",
           "traefik.http.routers.ssp.tls=true",
-          "traefik.http.routers.ssp.middlewares=ssp-sec@nomad",
+          # Bare name (no @provider): Traefik resolves a middleware defined in
+          # the SAME provider by its short name, so this works whatever the
+          # Nomad provider instance is called (here it is "nomad-default", so an
+          # explicit "ssp-sec@nomad" would not resolve and the router 404s).
+          "traefik.http.routers.ssp.middlewares=ssp-sec",
           "traefik.http.middlewares.ssp-sec.headers.stsSeconds=31536000",
           "traefik.http.middlewares.ssp-sec.headers.stsIncludeSubdomains=true",
           "traefik.http.middlewares.ssp-sec.headers.frameDeny=true",
