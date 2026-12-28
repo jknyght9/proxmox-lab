@@ -216,6 +216,14 @@ $audit_log_file = "/var/lib/ssp/audit.log";
 # ---- keep debug off ----
 $debug        = false;
 $smarty_debug = false;
+
+# ---- presentation: force the background image to COVER the viewport. The
+# upstream JS (js/self-service-password.js) applies the image to <html> and
+# sets only background-size:cover with no background-repeat, so it can tile.
+# This is a data:-URI stylesheet (loaded via {$custom_css}) that pins
+# no-repeat + center + fixed cover. Pure layout, site-agnostic; a branded
+# background image stays an overlay concern, not baked into this repo.
+$custom_css = "data:text/css;base64,aHRtbHtiYWNrZ3JvdW5kLXNpemU6Y292ZXIhaW1wb3J0YW50O2JhY2tncm91bmQtcmVwZWF0Om5vLXJlcGVhdCFpbXBvcnRhbnQ7YmFja2dyb3VuZC1wb3NpdGlvbjpjZW50ZXIgY2VudGVyIWltcG9ydGFudDtiYWNrZ3JvdW5kLWF0dGFjaG1lbnQ6Zml4ZWQhaW1wb3J0YW50fWJvZHl7YmFja2dyb3VuZDp0cmFuc3BhcmVudCFpbXBvcnRhbnR9";
 EOTPL
       }
 
