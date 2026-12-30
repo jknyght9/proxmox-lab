@@ -291,14 +291,14 @@ resource "null_resource" "authentik_apps" {
       # ssp.nomad.hcl.tpl), so registering the provider in the embedded outpost
       # is INERT for enforcement until that middleware is added. Net effect:
       # visible, NOT behind SSO. To gate later, add the middleware tag — the
-      # provider is already here. Icon: Lucide key (dashboard-icons has no SSP).
-      SSP_ICON="https://cdn.jsdelivr.net/npm/lucide-static/icons/key-round.svg"
+      # provider is already here. Icon: dashboard-icons "passwork" (operator choice).
+      SSP_ICON="https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/passwork.png"
       SSP_PK=$(create_or_get "providers/proxy" "name" "SSP" \
         "{\"name\":\"SSP\",\"authorization_flow\":\"$AUTHZ_FLOW\",\"invalidation_flow\":\"$INVAL_FLOW\",\"mode\":\"forward_single\",\"external_host\":\"https://passwd.${var.dns_postfix}\"}")
       create_or_get "core/applications" "slug" "ssp" \
-        "{\"name\":\"Self-Service Password\",\"slug\":\"ssp\",\"provider\":$SSP_PK,\"group\":\"Lab\",\"meta_launch_url\":\"https://passwd.${var.dns_postfix}/\",\"open_in_new_tab\":true,\"meta_icon\":\"$SSP_ICON\",\"policy_engine_mode\":\"any\"}" > /dev/null
+        "{\"name\":\"Password Reset Portal\",\"slug\":\"ssp\",\"provider\":$SSP_PK,\"group\":\"Lab\",\"meta_launch_url\":\"https://passwd.${var.dns_postfix}/\",\"open_in_new_tab\":true,\"meta_icon\":\"$SSP_ICON\",\"policy_engine_mode\":\"any\"}" > /dev/null
       curl -sk -X PATCH -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-        "$API/core/applications/ssp/" -d "{\"meta_icon\":\"$SSP_ICON\"}" > /dev/null
+        "$API/core/applications/ssp/" -d "{\"name\":\"Password Reset Portal\",\"meta_icon\":\"$SSP_ICON\"}" > /dev/null
       PROXY_PKS="$PROXY_PKS,$SSP_PK"
       %{endif}
 
