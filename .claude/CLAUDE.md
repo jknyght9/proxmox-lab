@@ -76,7 +76,7 @@ one rule, free to drift.
 ### Optional Services
 ```
  3) Kasm Workspaces               - Remote desktop platform
- 4) Samba AD + SAMADCON           - Active Directory + web console (users, groups, GPOs)
+ 4) Active Directory              - Samba AD DCs + SAMADCON console + SSP password portal (all three)
  5) Uptime Kuma                   - Service health monitoring
  6) Netbox                        - Inventory management (DCIM/IPAM)
  8) Tailscale subnet routers      - Reach lab IPs from the tailnet
@@ -580,7 +580,11 @@ The integration uses JWT-based authentication instead of long-lived tokens:
 
 ### The AD package (Samba-AD + SAMADCON + SSP)
 
-Active Directory ships as one logical package, three per-component deploy flags:
+Active Directory ships as one logical package, three per-component deploy flags.
+Menu option 4 ("Active Directory") enables all three together
+(`enableService "samba_ad" && enableService "samadcon" && enableService "ssp"`
+in `setup.sh`); the flags stay separate so a component can still be toggled
+individually in tfvars:
 
 | Component | Template | Flag | Vault role | Purpose |
 |---|---|---|---|---|
