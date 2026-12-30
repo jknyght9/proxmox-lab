@@ -14,16 +14,23 @@
 # updates in place instead of duplicating.
 #
 # Reads from bootstrap.yml:
-#   resource_pool
+#   resource_pool                       (fallback pool when pve_backup.pools is unset)
 #   pve_backup.enabled | .storage | .schedule | .mode
+#   pve_backup.pools[]                  (one managed job per pool; PVE jobs are single-pool)
 #   pve_backup.retention.keep_daily | .keep_weekly | .keep_monthly | .keep_last
+#
+# A PVE backup job targets exactly ONE pool, so backing up several pools means
+# several jobs. Each managed job carries BACKUP_JOB_MARKER in its comment and is
+# matched back to its pool by the job's own `pool` field, so jobs are found,
+# updated and torn down per pool without duplication. Dropping a pool from the
+# list removes its job on the next run.
 # =============================================================================
 
 BACKUP_JOB_MARKER="managed-by:proxmox-lab"
 
-# Find our job's id, or empty. Matches on the marker, never on schedule or
-# storage — those are the things the user may change.
-function _findBackupJobId() {
+# Emit "id<TAB>pool" for every backup job carrying our marker. Matches on the
+# marker only, never on schedule or storage — those are what the user may tune.
+function _managedBackupJobs() {
   local host="$1"
   sshRun "$REMOTE_USER" "$host" \
     "pvesh get /cluster/backup --output-format json 2>/dev/null" 2>/dev/null \
@@ -33,7 +40,7 @@ try:    jobs = json.load(sys.stdin)
 except Exception: sys.exit(0)
 for j in jobs:
     if '${BACKUP_JOB_MARKER}' in (j.get('comment') or ''):
-        print(j.get('id', '')); break
+        print('%s\t%s' % (j.get('id',''), j.get('pool') or ''))
 " 2>/dev/null
 }
 
@@ -115,29 +122,45 @@ function configureBackupJob() {
     return 0
   fi
 
-  local pool enabled storage schedule mode
-  pool=$(yq -r '.resource_pool // ""' "$SCRIPT_DIR/bootstrap.yml" 2>/dev/null)
+  local enabled storage schedule mode
   enabled=$(yq -r '.pve_backup.enabled // false' "$SCRIPT_DIR/bootstrap.yml" 2>/dev/null)
   storage=$(yq -r '.pve_backup.storage // ""' "$SCRIPT_DIR/bootstrap.yml" 2>/dev/null)
   schedule=$(yq -r '.pve_backup.schedule // "03:00"' "$SCRIPT_DIR/bootstrap.yml" 2>/dev/null)
   mode=$(yq -r '.pve_backup.mode // "snapshot"' "$SCRIPT_DIR/bootstrap.yml" 2>/dev/null)
 
-  local existing; existing=$(_findBackupJobId "$host")
+  # Desired pools: the explicit pve_backup.pools list, else fall back to the
+  # single resource_pool (the historical one-pool behaviour).
+  local -a pools=()
+  local p
+  while IFS= read -r p; do
+    [ -n "$p" ] && [ "$p" != "null" ] && pools+=("$p")
+  done < <(yq -r '.pve_backup.pools // [] | .[]' "$SCRIPT_DIR/bootstrap.yml" 2>/dev/null)
+  if [ ${#pools[@]} -eq 0 ]; then
+    local rp; rp=$(yq -r '.resource_pool // ""' "$SCRIPT_DIR/bootstrap.yml" 2>/dev/null)
+    [ -n "$rp" ] && [ "$rp" != "null" ] && pools+=("$rp")
+  fi
 
-  # Disabled (or never configured) — tear down a job we previously created so
-  # flipping enabled:false actually stops backups instead of orphaning them.
+  # Snapshot the jobs we currently own, as "id<TAB>pool" lines.
+  local managed; managed=$(_managedBackupJobs "$host")
+
+  # Disabled — tear down EVERY managed job so flipping enabled:false actually
+  # stops backups instead of orphaning them.
   if [ "$enabled" != "true" ]; then
-    if [ -n "$existing" ]; then
-      doing "pve_backup disabled — removing the managed backup job..."
-      sshRun "$REMOTE_USER" "$host" "pvesh delete /cluster/backup/$existing" >/dev/null 2>&1 \
-        && success "Backup job removed" \
-        || warn "Could not remove backup job $existing"
+    if [ -n "$managed" ]; then
+      doing "pve_backup disabled — removing managed backup jobs..."
+      local id jp
+      while IFS=$'\t' read -r id jp; do
+        [ -z "$id" ] && continue
+        sshRun "$REMOTE_USER" "$host" "pvesh delete /cluster/backup/$id" >/dev/null 2>&1 \
+          && success "Removed backup job (pool '${jp:-?}')" \
+          || warn "Could not remove backup job $id"
+      done <<< "$managed"
     fi
     return 0
   fi
 
-  if [ -z "$pool" ]; then
-    error "pve_backup.enabled is true but resource_pool is unset — a pool-scoped job needs one"
+  if [ ${#pools[@]} -eq 0 ]; then
+    error "pve_backup.enabled is true but no pools given (set pve_backup.pools or resource_pool)"
     return 1
   fi
   if [ -z "$storage" ]; then
@@ -145,16 +168,16 @@ function configureBackupJob() {
     return 1
   fi
 
-  # Storage must exist and accept backups, or the job is created and then
-  # fails silently every night.
+  # Storage must exist and accept backups, or jobs are created and then fail
+  # silently every night.
   if ! sshRun "$REMOTE_USER" "$host" \
       "pvesm status --storage '$storage' 2>/dev/null | tail -n +2 | grep -q ." 2>/dev/null; then
     error "Backup storage '$storage' not found on the cluster"
     return 1
   fi
 
-  # Retention is optional: when no keep_* is given, the storage's own
-  # prune policy applies (PBS prune jobs, or storage-level prune-backups).
+  # Retention is optional: when no keep_* is given, the storage's own prune
+  # policy applies (PBS prune jobs, or storage-level prune-backups).
   local retention="" k
   for k in last hourly daily weekly monthly yearly; do
     local v; v=$(yq -r ".pve_backup.retention.keep_${k} // \"\"" "$SCRIPT_DIR/bootstrap.yml" 2>/dev/null)
@@ -162,24 +185,47 @@ function configureBackupJob() {
   done
   retention="${retention%,}"
 
-  local args="--schedule '$schedule' --storage '$storage' --mode '$mode'"
-  args="$args --pool '$pool' --enabled 1"
-  args="$args --comment 'proxmox-lab pool \"$pool\" -> $storage | $BACKUP_JOB_MARKER'"
-  [ -n "$retention" ] && args="$args --prune-backups '$retention'"
+  # Remove managed jobs whose pool is no longer wanted (dropped from the list).
+  local id jp d keep
+  while IFS=$'\t' read -r id jp; do
+    [ -z "$id" ] && continue
+    keep=0
+    for d in "${pools[@]}"; do [ "$d" = "$jp" ] && keep=1 && break; done
+    if [ "$keep" -eq 0 ]; then
+      doing "Removing stale managed backup job for pool '${jp:-?}'..."
+      sshRun "$REMOTE_USER" "$host" "pvesh delete /cluster/backup/$id" >/dev/null 2>&1 \
+        && success "Removed stale job (pool '${jp:-?}')" \
+        || warn "Could not remove backup job $id"
+    fi
+  done <<< "$managed"
 
-  if [ -n "$existing" ]; then
-    doing "Updating backup job (pool=$pool -> $storage, $schedule)..."
-    sshRun "$REMOTE_USER" "$host" "pvesh set /cluster/backup/$existing $args" >/dev/null 2>&1 \
-      && success "Backup job updated" \
-      || { error "Failed to update backup job $existing"; return 1; }
-  else
-    doing "Creating backup job (pool=$pool -> $storage, $schedule)..."
-    sshRun "$REMOTE_USER" "$host" "pvesh create /cluster/backup $args" >/dev/null 2>&1 \
-      && success "Backup job created" \
-      || { error "Failed to create backup job"; return 1; }
-  fi
+  # Create or update one job per desired pool.
+  local pool existing
+  for pool in "${pools[@]}"; do
+    existing=""
+    while IFS=$'\t' read -r id jp; do
+      [ "$jp" = "$pool" ] && { existing="$id"; break; }
+    done <<< "$managed"
 
-  info "  Scope:     pool '$pool' (membership applied by ensurePoolMembership)"
+    local args="--schedule '$schedule' --storage '$storage' --mode '$mode'"
+    args="$args --pool '$pool' --enabled 1"
+    args="$args --comment 'proxmox-lab pool \"$pool\" -> $storage | $BACKUP_JOB_MARKER'"
+    [ -n "$retention" ] && args="$args --prune-backups '$retention'"
+
+    if [ -n "$existing" ]; then
+      doing "Updating backup job (pool=$pool -> $storage, $schedule)..."
+      sshRun "$REMOTE_USER" "$host" "pvesh set /cluster/backup/$existing $args" >/dev/null 2>&1 \
+        && success "Backup job updated (pool '$pool')" \
+        || { error "Failed to update backup job for pool '$pool'"; return 1; }
+    else
+      doing "Creating backup job (pool=$pool -> $storage, $schedule)..."
+      sshRun "$REMOTE_USER" "$host" "pvesh create /cluster/backup $args" >/dev/null 2>&1 \
+        && success "Backup job created (pool '$pool')" \
+        || { error "Failed to create backup job for pool '$pool'"; return 1; }
+    fi
+  done
+
+  info "  Pools:     ${pools[*]} (membership managed on the cluster, not here)"
   info "  Storage:   $storage"
   info "  Schedule:  $schedule  (systemd calendar event — '03:00', not 'daily 03:00')"
   [ -n "$retention" ] && info "  Retention: $retention" \
@@ -232,13 +278,16 @@ print(','.join(str(m.get('vmid')) for m in ms if m.get('vmid')))
   return 0
 }
 
-# Called by the purge path — removes only a job carrying our marker.
+# Called by the purge path — removes every job carrying our marker.
 function removeBackupJob() {
   local host="${1:-$PROXMOX_HOST}"
-  local existing; existing=$(_findBackupJobId "$host")
-  if [ -n "$existing" ]; then
-    sshRun "$REMOTE_USER" "$host" "pvesh delete /cluster/backup/$existing" >/dev/null 2>&1 \
-      && info "  Removed managed backup job" \
-      || warn "  Could not remove backup job $existing"
-  fi
+  local managed; managed=$(_managedBackupJobs "$host")
+  [ -z "$managed" ] && return 0
+  local id jp
+  while IFS=$'\t' read -r id jp; do
+    [ -z "$id" ] && continue
+    sshRun "$REMOTE_USER" "$host" "pvesh delete /cluster/backup/$id" >/dev/null 2>&1 \
+      && info "  Removed managed backup job (pool '${jp:-?}')" \
+      || warn "  Could not remove backup job $id"
+  done <<< "$managed"
 }

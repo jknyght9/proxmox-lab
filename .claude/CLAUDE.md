@@ -880,36 +880,66 @@ unchanged, so the contract held across 2.2.1 -> 2.5.13.
 
 Two distinct mechanisms, often confused:
 
-**VM/LXC images → Proxmox Backup Server.** `resource_pool` in `bootstrap.yml`
-names a Proxmox resource pool that every guest this project creates joins.
-`pve_backup` then creates a cluster backup job scoped to that pool, so the job
-targets a stable pool rather than a VMID list that goes stale.
+**VM/LXC images → Proxmox Backup Server.** `pve_backup` creates cluster backup
+jobs that snapshot guest images to a backup storage. What to back up is given
+two ways, checked in this order by `configureBackupJob()`:
 
-Membership is applied by `ensurePoolMembership()` at the end of `deployAll`,
-NOT by the provider's per-guest `pool_id`. On a cloned guest the provider sets
-the pool during the clone and then PUTs it again, which Proxmox rejects with
-"VM <id> is already a pool member" (HTTP 500) — the guest ends up created, in
-the pool, and missing from Terraform state. Verified on bpg 0.106 with VMs
-905-907. The bash path reconciles instead: it adds only VMIDs that are not
-already members, and passes no `--allow-move`, so a guest deliberately placed
-in another pool is reported and left alone.
+- **`pve_backup.pools`** — a list of Proxmox resource pools. A PVE backup job
+  targets a SINGLE pool, so each entry becomes its own managed job, and pool
+  membership is dynamic (whatever is in the pool at run time). Add/remove a pool
+  here to create or tear down its job on the next deploy. This is the usual
+  choice: back up operator-defined pools (`critical-infrastructure`, a course
+  pool, `project-arachne`, …) that the operator curates in the PVE UI.
+- **`resource_pool`** — if `pools` is omitted, the single `resource_pool` is
+  used instead (the project's own deploy pool). `ensurePoolMembership()` then
+  adds this project's own guests (the VMID ranges in `lib/constants.sh`) to it,
+  NOT by the provider's per-guest `pool_id` — on a cloned guest the provider
+  sets the pool during the clone and then PUTs it again, which Proxmox rejects
+  with "VM <id> is already a pool member" (HTTP 500), leaving the guest created,
+  in the pool, and missing from Terraform state (verified on bpg 0.106 with VMs
+  905-907). The bash path adds only VMIDs that are not already members and
+  passes no `--allow-move`, so a guest in another pool is reported and left
+  alone. Operator-curated `pve_backup.pools` are NOT auto-populated — the
+  operator owns their membership.
 
 ```yaml
-resource_pool: "proxmox-lab"
 pve_backup:
   enabled: true
-  storage: "pbs-main"      # any PVE storage with content=backup
+  storage: "pbs-main"      # PVE storage id to register for the PBS datastore
   schedule: "03:00"        # systemd calendar event, NOT "daily 03:00"
   mode: "snapshot"
+  encryption: true         # PBS client-side encryption (key escrowed to Vault)
+  pools:                   # one managed job per pool
+    - critical-infrastructure
+    - is4523-2026F
+    - project-arachne
   # retention: omit to inherit the storage's own prune policy (correct for PBS)
 ```
 
-The pool OBJECT lives in `terraform/pool.tf`; its MEMBERSHIP and the schedule
-both live in `lib/proxmox/backupJob.sh`, because a backup job is a
-cluster-level object
-(`/cluster/backup`) with no bpg provider resource. It is idempotent via a
-marker in the job comment, `enabled: false` removes a job it previously
-created, and purge removes it before the guests it targets disappear.
+**The PBS datastore is registered as PVE storage by `lib/proxmox/pbsStorage.sh`,
+not Terraform** — a PVE `pbs` storage needs the PBS API token secret AND the
+server's TLS fingerprint, neither of which exists until the PBS VM has booted,
+and the bpg provider has no resource for it. The connection + credentials live
+in **Vault `secret/pbs`** (written when the token is minted), never in the repo
+or `bootstrap.yml`:
+
+| field | use |
+|---|---|
+| `server`, `port`, `datastore` | PBS endpoint + datastore name (`main`) |
+| `token_id`, `token_secret` | the `root@pam!pve-backup` API token (DatastoreBackup + DatastoreReader on `/datastore/main`) PVE storage auths with |
+| `fingerprint` | PBS TLS cert sha256, pinned in the storage def |
+| `encryption_key` | escrowed copy of the PVE client-side key at `/etc/pve/priv/storage/<id>.enc` — **if lost, backups are unrecoverable**; never regenerated once present |
+| `root_user`, `root_password` | root@pam PBS **web-UI** login, set on the guest by `ensurePbsWebLogin()` (PBS auths root@pam against PAM; the cloud image leaves it unset) |
+
+`deployAll` runs `registerPbsStorage → ensurePbsWebLogin → configureBackupJob`
+(storage must exist before the job, which refuses a missing storage). All three
+are gated on `pve_backup.enabled` + `pve_backup.storage`, so a site with no PBS
+plans exactly as before. Jobs are idempotent via the `managed-by:proxmox-lab`
+marker and matched back to their pool by the job's own `pool` field (so dropping
+a pool removes just its job); `enabled: false` removes EVERY managed job; purge
+runs `removeBackupJob → removePbsStorage → removeResourcePool`, and
+`removePbsStorage` drops only the PVE storage definition (datastore, backups and
+the escrowed key are left intact so it can be re-registered later).
 
 **Nomad service data → ZFS snapshots on the NAS**, via `storage.snapshots`.
 This covers Vault, Authentik and Netbox volumes living on the cluster_state

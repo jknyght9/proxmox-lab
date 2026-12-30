@@ -28,6 +28,7 @@ source "$SCRIPT_DIR/lib/credentials.sh"
 source "$SCRIPT_DIR/lib/proxmox/clusterHelpers.sh"
 source "$SCRIPT_DIR/lib/proxmox/configureProxmox.sh"
 source "$SCRIPT_DIR/lib/proxmox/backupJob.sh"
+source "$SCRIPT_DIR/lib/proxmox/pbsStorage.sh"
 source "$SCRIPT_DIR/lib/proxmox/purgeClusterResources.sh"
 source "$SCRIPT_DIR/lib/proxmox/selectSharedStorage.sh"
 source "$SCRIPT_DIR/lib/proxmox/ssh.sh"
@@ -1313,6 +1314,13 @@ EOF
   # provider's pool_id is unusable on cloned guests. Both are no-ops when
   # resource_pool / pve_backup.enabled are unset.
   ensurePoolMembership "$PROXMOX_HOST" || warn "Pool membership incomplete — see above"
+  # Register the PBS datastore as a PVE storage (from Vault secret/pbs) before
+  # the backup job, which refuses to run against a storage that does not exist.
+  # No-op unless pve_backup.enabled and pve_backup.storage are set.
+  registerPbsStorage  "$PROXMOX_HOST" || warn "PBS storage not registered — see above"
+  # Capture a root@pam web-login password for the PBS server in Vault (no-op
+  # once it already exists). Lets the operator reach the PBS web UI.
+  ensurePbsWebLogin   "$PROXMOX_HOST" || warn "PBS web login not captured — see above"
   configureBackupJob  "$PROXMOX_HOST" || warn "Backup job not configured — see above"
 
   # Two gates before claiming success. Both exist because this deploy has
