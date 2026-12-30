@@ -23,6 +23,12 @@ resource "vault_policy" "samba_ad" {
   policy = file("${path.module}/../../nomad/vault-policies/samba-ad.hcl")
 }
 
+resource "vault_policy" "ssp" {
+  count  = var.deploy_ssp ? 1 : 0
+  name   = "ssp"
+  policy = file("${path.module}/../../nomad/vault-policies/ssp.hcl")
+}
+
 # Removed: vault_policy.backup. See nomad-jobs.tf for context.
 
 resource "vault_policy" "tailscale" {

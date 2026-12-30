@@ -19,7 +19,7 @@
 #
 # NOTE: Forgejo's --admin-group takes a SINGLE group value, so only the first
 # entry of var.sso_admin_groups maps to Forgejo admin. Forgejo must trust the
-# lab root CA to fetch the OIDC discovery document from auth.<postfix>.
+# lab root CA to fetch the OIDC discovery document from login.<postfix>.
 # =============================================================================
 
 locals {

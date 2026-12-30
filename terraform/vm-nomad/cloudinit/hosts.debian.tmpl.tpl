@@ -18,7 +18,7 @@ you need to add the following to config:
 # Internal service FQDNs → Traefik VIP (or nomad01 if no HA).
 # Codified in terraform/vm-nomad/cloudinit/hosts.debian.tmpl.tpl
 ${internal_vip_ip} vault.${dns_postfix}
-${internal_vip_ip} auth.${dns_postfix}
+${internal_vip_ip} login.${dns_postfix}
 ${internal_vip_ip} traefik.${dns_postfix}
 
 # The following lines are desirable for IPv6 capable hosts

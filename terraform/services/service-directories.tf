@@ -71,3 +71,28 @@ locals {
   samadcon_realm_effective    = var.samadcon_realm != "" ? var.samadcon_realm : var.ad_realm
   samadcon_dc_hosts_effective = length(var.samadcon_dc_hosts) > 0 ? var.samadcon_dc_hosts : local.samadcon_dc_hosts
 }
+
+# --- SSP (LTB Self-Service-Password) ------------------------------------------
+# SSP is part of the AD package and must bind the SAME realm/DCs the console
+# manages — during a parallel-run migration that is the go-forward realm, not
+# the legacy var.ad_realm. So it reuses SAMADCON's effective-realm resolution
+# rather than deriving its own, keeping one source of truth for "which AD is
+# live". The base DN and the dedicated bind account's DN are derived from that
+# effective realm with the same split("."->DC=) formula as local.ad_base_dn.
+locals {
+  ssp_realm_effective    = local.samadcon_realm_effective
+  ssp_dc_hosts_effective = local.samadcon_dc_hosts_effective
+  ssp_base_dn = local.ssp_realm_effective != "" ? join(",", [
+    for part in split(".", lower(local.ssp_realm_effective)) : "DC=${part}"
+  ]) : ""
+  ssp_bind_dn = "CN=ssp-bind,CN=Users,${local.ssp_base_dn}"
+  # LDAPS failover list, one URI per effective DC. dcNN.<realm-domain> matches
+  # the SANs on the DCs' Vault-PKI LDAPS certs; the job resolves these names
+  # through the DCs themselves (network.dns = the DC IPs). realm-domain ==
+  # dns_postfix here, but derive from the effective realm to stay correct if
+  # they ever diverge.
+  ssp_ldap_url = join(" ", [
+    for i, _ in local.ssp_dc_hosts_effective :
+    "ldaps://dc${format("%02d", i + 1)}.${lower(local.ssp_realm_effective)}"
+  ])
+}

@@ -27,6 +27,18 @@ variable "dns_postfix" {
   description = "Domain suffix for all services (e.g., mylab.lan)"
 }
 
+variable "vault_cert_transition_domains" {
+  type        = list(string)
+  default     = []
+  description = <<-EOT
+    Extra domains to add as SANs on the Vault listener cert during a
+    dns_postfix cutover, so raft TLS keeps validating across a rolling Vault
+    redeploy (the L1 leader_tls_servername flips with dns_postfix). Set to the
+    OLD domain (e.g. ["iotvf.lab"]) for the duration of the cutover, then back
+    to [] and reissue to drop the stale names. Empty in steady state.
+  EOT
+}
+
 variable "nomad_node_ips" {
   type        = map(string)
   description = "Map of Nomad node names to IPs (e.g., {nomad01 = \"10.1.50.114\"})"
@@ -156,6 +168,34 @@ variable "samadcon_image" {
   type        = string
   description = "SAMADCON container image. Pinned, not :latest - this one holds AD."
   default     = "ghcr.io/onlinecrash24/samadcon:0.6.38"
+}
+
+variable "deploy_ssp" {
+  type        = bool
+  description = "LTB Self-Service-Password portal (AD change-only, no SSO gate). Part of the AD package."
+  default     = false
+}
+
+variable "ssp_image" {
+  type        = string
+  description = "SSP container image. Pin an exact version - :latest silently moves (same rule as uptime-kuma/samadcon)."
+  default     = "ltbproject/self-service-password:1.8.2"
+}
+
+# OctoPrint is NOT a service this repo deploys — it's a site-local device. These
+# two vars only add a launcher tile + Lab-Users/Lab-Admins gating on the
+# Authentik dashboard, and default OFF so the repo stays site-agnostic (no dead
+# tile on deployments that have no OctoPrint).
+variable "enable_octoprint_tile" {
+  type        = bool
+  description = "Show an OctoPrint launcher tile on the Authentik dashboard (bookmark only; no SSO, no deployment)."
+  default     = false
+}
+
+variable "octoprint_url" {
+  type        = string
+  description = "Launch URL for the OctoPrint tile when enable_octoprint_tile is true. Empty => https://octoprint.<dns_postfix>."
+  default     = ""
 }
 
 variable "deploy_netbox" {
@@ -408,16 +448,14 @@ variable "samadcon_realm" {
   default     = ""
 }
 
-# Public subdomain label for the Authentik host (auth.<dns_postfix> ->
-# <authentik_subdomain>.<dns_postfix>). Default "auth" keeps the repo
-# site-agnostic; the overlay sets "login" at the public-DNS/cert flip so the
-# Kerberos-realm move stays decoupled from the hostname move. Consumed by
-# dns-records.tf, authentik-apps.tf (OIDC endpoints), and the authentik /
-# authentik-ldap-outpost / kaneo jobspecs.
+# Public subdomain label for the Authentik host
+# (<authentik_subdomain>.<dns_postfix>). Default "login"; override per site if a
+# different label is wanted. Consumed by dns-records.tf, authentik-apps.tf (OIDC
+# endpoints), and the authentik / authentik-ldap-outpost / kaneo jobspecs.
 variable "authentik_subdomain" {
   type        = string
-  description = "Subdomain label for the Authentik host, e.g. auth or login."
-  default     = "auth"
+  description = "Subdomain label for the Authentik host, e.g. login or auth."
+  default     = "login"
 }
 
 variable "samadcon_dc_hosts" {
@@ -576,4 +614,18 @@ variable "traefik_acme_credentials" {
   sensitive   = true
   description = "Provider credentials as Traefik env vars, e.g. { CF_DNS_API_TOKEN = \"...\" }. Stored in Vault, injected at runtime."
   default     = {}
+}
+
+variable "traefik_acme_credentials_in_vault" {
+  type        = bool
+  default     = false
+  description = <<-EOT
+    Read DNS-01 provider credentials from an operator-placed Vault secret at
+    secret/traefik-acme — the path Traefik's policy already grants — instead of
+    passing them inline via traefik_acme_credentials. Pre-populate that secret
+    with the env vars Traefik's provider needs, e.g. field CF_DNS_API_TOKEN for
+    cloudflare, so the token lives only in Vault: never in tfvars, Terraform
+    state, or the jobspec. Mutually exclusive with a non-empty
+    traefik_acme_credentials.
+  EOT
 }

@@ -76,7 +76,7 @@ one rule, free to drift.
 ### Optional Services
 ```
  3) Kasm Workspaces               - Remote desktop platform
- 4) Samba AD + SAMADCON           - Active Directory + web console (users, groups, GPOs)
+ 4) Active Directory              - Samba AD DCs + SAMADCON console + SSP password portal (all three)
  5) Uptime Kuma                   - Service health monitoring
  6) Netbox                        - Inventory management (DCIM/IPAM)
  8) Tailscale subnet routers      - Reach lab IPs from the tailnet
@@ -195,6 +195,11 @@ Rendered by `nomad_job` resources in `terraform/services/nomad-jobs.tf`:
 - **samadcon.nomad.hcl.tpl** — Samba AD console: users, groups, GPO editor. Replaced LAM
   2026-12-17. Per-admin Kerberos, no service account, so no Vault role. The only
   job here on Nomad bridge networking (the image hardcodes 8000/8080/8443).
+- **ssp.nomad.hcl.tpl** — LTB Self-Service-Password (AD change-only portal). Vault
+  role `ssp` reads a dedicated read-only bind account + keyphrase. Hardened
+  (rate-limit on X-Forwarded-For, InternalCaptcha, persistent audit log, Traefik
+  security headers). Intentionally NO authentik@file middleware — users reset
+  passwords while logged out. Gated on `deploy_ssp`.
 - **uptime-kuma.nomad.hcl.tpl** — Uptime Kuma service health monitoring (port 3001)
 - **netbox.nomad.hcl.tpl** — Netbox DCIM/IPAM (postgres + redis + server + worker + housekeeping)
 - **docs.nomad.hcl.tpl** — MkDocs documentation site
@@ -573,6 +578,38 @@ The integration uses JWT-based authentication instead of long-lived tokens:
 - **authentik.hcl**: Policy for Authentik to read secrets from `secret/data/authentik`
 - **samba-dc.hcl**: Policy for Samba AD DCs to read secrets from `secret/data/samba-ad`
 
+### The AD package (Samba-AD + SAMADCON + SSP)
+
+Active Directory ships as one logical package, three per-component deploy flags.
+Menu option 4 ("Active Directory") enables all three together
+(`enableService "samba_ad" && enableService "samadcon" && enableService "ssp"`
+in `setup.sh`); the flags stay separate so a component can still be toggled
+individually in tfvars:
+
+| Component | Template | Flag | Vault role | Purpose |
+|---|---|---|---|---|
+| Samba-AD DCs | `samba-ad.nomad.hcl.tpl` | `deploy_samba_ad` | `samba-dc` | The domain controllers (DC01/DC02) |
+| SAMADCON | `samadcon.nomad.hcl.tpl` | `deploy_samadcon` | — (per-admin Kerberos) | Web console: users, groups, GPOs |
+| SSP | `ssp.nomad.hcl.tpl` | `deploy_ssp` | `ssp` | Self-service password **change** portal |
+
+Shared wiring, so a new AD component touches the same files: `variables.tf`
+(flag + image pin), `nomad-jobs.tf` (the job), `nas-shares.tf` +
+`csi-volumes.tf` (per-service CSI state), `dns-records.tf` (its hostname),
+`uptime-kuma-monitors.tf` (its monitor), and — for a component with a service
+account — `vault-auth.tf` + `vault-policies.tf` + `nomad/vault-policies/<c>.hcl`
++ `samba-ad-accounts.tf` (its bind account). **Add every new `deploy_*` flag to
+the `_preserve_bool` list in `lib/deploy/nomadJob/initVault.sh`** or a tfvars
+regeneration drops it and a full apply tears down that component's CSI/secrets.
+
+SAMADCON and SSP bind the realm SAMADCON manages (`local.*_effective`, i.e. the
+go-forward realm during a parallel-run migration), **not** `var.ad_realm` — so
+during the iotvf→cifr cutover they target the new DCs while the legacy
+`samba_ad` module still names the old realm. SSP's `ssp-bind` account is created
+on nomad01 by `null_resource.ssp_bind_account`, which **tolerates** no DC being
+on nomad01 (exits 0) during that migration window; the account is then created
+out-of-band on the live DCs with its password set to
+`secret/data/ssp/service-account.ssp_bind_password`.
+
 ### Samba AD Configuration
 - **Docker Image**: `ghcr.io/jknyght9/samba-ad-dc:latest` (supports both JOIN=false for provisioning and JOIN=true for replica)
 - **Secrets**: Stored in Vault at `secret/data/samba-ad` (admin_password, authentik_sync credentials)
@@ -715,6 +752,7 @@ with Disable Auth set, `server.js` auto-logs-in on connect and emits
 | Netbox | http | `https://netbox.<dns_postfix>/login/` | `deploy_netbox` |
 | Pulse | http | `https://pulse.<dns_postfix>/` | `deploy_pulse` |
 | SAMADCON | http | `https://samadcon.<dns_postfix>/` (302 is healthy) | `deploy_samadcon` |
+| SSP | http | `https://passwd.<dns_postfix>/` (200 — no SSO gate) | `deploy_ssp` |
 | Kasm | http | `https://kasm.<dns_postfix>/api/__healthcheck` | `kasm_ip != ""` |
 | Samba DC0N LDAPS | port | `<dc ip>:636` | `deploy_samba_ad`, one per DC |
 | Samba DC0N DNS | dns | `dc0N.<ad_realm>` resolved against `<dc ip>` | `deploy_samba_ad`, one per DC |

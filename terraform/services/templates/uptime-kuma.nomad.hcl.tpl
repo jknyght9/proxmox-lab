@@ -53,8 +53,14 @@ job "uptime-kuma" {
       }
 
       resources {
-        cpu    = 200
-        memory = 256
+        cpu = 200
+        # 2.x runs BOTH the Node app and an embedded MariaDB in this one
+        # container. 256 MB OOM-kills mariadbd mid InnoDB crash-recovery; the
+        # embedded supervisor then restarts it, it OOMs again, and the DB never
+        # reaches "ready for connections" — the Node server never binds 3001 and
+        # Traefik returns 502 (seen 2026-12-30, OOMKilled=true at 256 MB). The
+        # host has ample RAM; keep this >=1 GB for the bundled DB + app.
+        memory = 1024
       }
 
       service {

@@ -197,6 +197,19 @@ locals {
       }
     } : {},
 
+    # SSP is deliberately NOT behind authentik@file (users reset passwords while
+    # logged out), so unlike SAMADCON it answers 200 directly — a redirect here
+    # would mean something is wrong.
+    var.deploy_ssp ? {
+      ssp = {
+        name                  = "SSP"
+        url                   = "https://passwd.${var.dns_postfix}/"
+        description           = "Self-service password portal through Traefik (200, no SSO gate)"
+        ignore_tls            = true
+        accepted_status_codes = ["200-299"]
+      }
+    } : {},
+
     # Kasm is a Layer 1 VM, not a Nomad job, so it is gated on its IP being
     # set rather than on a deploy_* flag. /api/__healthcheck is Kasm's own
     # endpoint and needs no credentials.
@@ -248,9 +261,11 @@ locals {
     #   - the DNS check proves the AD DNS role, which is a separate failure
     #     mode and the one that actually bit this lab: a DC can hold 636 open
     #     while answering nothing useful for its own zone.
-    # Indexed off local.samadcon_dc_hosts so a single-node lab gets DC01 only.
+    # Indexed off local.samadcon_dc_hosts_effective so the monitors follow the
+    # realm/DC placement the DCs actually serve (the parallel-run override),
+    # not the legacy ad_realm/samba_ad placement. A single-node lab gets DC01 only.
     var.deploy_samba_ad ? merge([
-      for idx, ip in local.samadcon_dc_hosts : {
+      for idx, ip in local.samadcon_dc_hosts_effective : {
         "samba-ldaps-dc0${idx + 1}" = {
           name        = "Samba DC0${idx + 1} LDAPS"
           type        = "port"
@@ -261,11 +276,11 @@ locals {
         "samba-dns-dc0${idx + 1}" = {
           name               = "Samba DC0${idx + 1} DNS"
           type               = "dns"
-          hostname           = "dc0${idx + 1}.${lower(var.ad_realm)}"
+          hostname           = "dc0${idx + 1}.${lower(local.samadcon_realm_effective)}"
           port               = 53
           dns_resolve_server = ip
           dns_resolve_type   = "A"
-          description        = "DC0${idx + 1} resolves its own A record in ${lower(var.ad_realm)}"
+          description        = "DC0${idx + 1} resolves its own A record in ${lower(local.samadcon_realm_effective)}"
         }
       }
     ]...) : {},

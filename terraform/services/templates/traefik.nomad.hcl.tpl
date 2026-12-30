@@ -89,6 +89,19 @@ job "traefik" {
           "--certificatesresolvers.acme.acme.dnschallenge=true",
           "--certificatesresolvers.acme.acme.dnschallenge.provider=${acme_provider}",
           "--certificatesresolvers.acme.acme.dnschallenge.resolvers=${acme_dns_resolvers}",
+          # DNS-01 for a lab domain that is ALSO an internal (AD/split-horizon)
+          # zone, on a network that transparently redirects outbound :53 to the
+          # internal resolver: NO in-cluster lookup (authoritative OR recursive,
+          # even @1.1.1.1) can see the _acme-challenge TXT lego writes at the
+          # PUBLIC provider — every query resolves <domain>'s NS to the internal
+          # DCs, which lack the record. So disable lego's propagation checks and
+          # instead wait a fixed delay for the public provider to propagate, then
+          # let the ACME CA validate from the public internet (the only vantage
+          # point that sees the record). The delay is load-bearing: without it
+          # lego notifies the CA immediately (wait=0) and the wildcard authz hits
+          # NXDOMAIN before the TXT has propagated (the apex may pass by luck).
+          "--certificatesresolvers.acme.acme.dnschallenge.propagation.disablechecks=true",
+          "--certificatesresolvers.acme.acme.dnschallenge.propagation.delaybeforechecks=120s",
           "--entrypoints.websecure.http.tls=true",
           # The wildcard is requested through tls.stores.default.
           # defaultGeneratedCert in the file provider below, NOT through
@@ -239,6 +252,22 @@ http:
         - authentik
       tls: {}
 
+    # Interim vault.${dns_postfix} / ca.${dns_postfix} UI route. The Vault
+    # Layer-1 job still tags itself on the OLD domain, and moving it requires a
+    # phased raft migration (leader_tls_servername flips with dns_postfix, but
+    # the listener cert's SAN must carry both the old and new names through the
+    # transition or inter-node raft TLS breaks and the cluster loses quorum) —
+    # a maintenance-window change, not a live redeploy. Until then, front the
+    # Vault backends from the file provider so the UI is reachable on the new
+    # domain with NO Vault restart. No authentik middleware: Vault owns its own
+    # auth. Remove this once the Vault job is redeployed with ${dns_postfix} tags.
+    vault-cifr:
+      rule: "Host(`vault.${dns_postfix}`) || Host(`ca.${dns_postfix}`)"
+      entryPoints:
+        - websecure
+      service: vault-cifr
+      tls: {}
+
   services:
     nomad:
       loadBalancer:
@@ -256,6 +285,13 @@ http:
       loadBalancer:
         servers:
           - url: "http://${nomad01_ip}:8081"
+
+    vault-cifr:
+      loadBalancer:
+        servers:
+%{ for ip in nomad_ips ~}
+          - url: "https://${ip}:8200"
+%{ endfor ~}
 EOH
         destination = "local/config/authentik.yml"
         perms       = "0644"

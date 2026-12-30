@@ -127,7 +127,7 @@ EOH
 
       # Root CA cert pulled from Vault at template-render time so Kaneo (Node.js,
       # respects NODE_EXTRA_CA_CERTS) trusts internal HTTPS when it fetches the
-      # Authentik OIDC discovery document from auth.<postfix>.
+      # Authentik OIDC discovery document from login.<postfix>.
       template {
         data        = <<EOH
 {{ with secret "pki/cert/ca" }}{{ .Data.certificate }}{{ end }}
