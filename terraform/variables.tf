@@ -69,6 +69,17 @@ variable "dns_primary_ipv4" {
   description = "Primary DNS server IP address (first Pi-hole node)"
 }
 
+variable "dns_resolver_ipv4" {
+  type        = string
+  default     = ""
+  description = <<-EOT
+    The resolver the Nomad VMs should point at, following dns_backend: the
+    Pi-hole VIP for the pihole backend, or network.dns/gateway for unifi (where
+    no Pi-hole is deployed). Emitted by lib/bootstrap.sh. Empty falls back to
+    dns_primary_ipv4 so pre-existing tfvars keep working.
+  EOT
+}
+
 variable "dns_main_nodes" {
   type = list(object({
     hostname    = string

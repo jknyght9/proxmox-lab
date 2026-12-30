@@ -283,8 +283,12 @@ dns_suffix: "mylab.lan"        # Domain suffix for all services
 #   staging: false                    # true => LE staging (untrusted, loose limits)
 #   # ca_server: ""                   # override the ACME directory URL entirely
 #   # dns_resolvers: "1.1.1.1:53,8.8.8.8:53"   # used to verify the TXT record
-#   credentials:
+#   credentials:                      # inline — written to Vault at secret/traefik-acme
 #     CF_DNS_API_TOKEN: ""
+#   # --- OR, instead of `credentials`, place the same keys yourself at Vault's
+#   # secret/traefik-acme and set this, so the token never lands in this file or
+#   # Terraform state (set exactly one source):
+#   # credentials_in_vault: true       #  vault kv put secret/traefik-acme CF_DNS_API_TOKEN=...
 
 # =============================================================================
 # UniFi Controller (optional — network device inventory in Netbox)

@@ -169,3 +169,116 @@ resource "null_resource" "ad_service_accounts" {
     ]
   }
 }
+
+# =============================================================================
+# SSP (LTB Self-Service-Password) — dedicated read-only bind account + keyphrase
+# =============================================================================
+# The SSP portal binds to the DC AS THE USER to change the password; this
+# account is used ONLY to locate the user's DN before that bind (so it needs no
+# write delegation — unlike domain-join-svc there is no dsacl grant here).
+#
+# prevent_destroy on both randoms: the bind password is baked into the AD
+# account at creation time, and the keyphrase encrypts nothing persistent but
+# must stay stable so a redeploy doesn't invalidate in-flight state. Same
+# rationale as the service-account passwords above.
+
+resource "random_password" "ssp_bind" {
+  count            = var.deploy_ssp ? 1 : 0
+  length           = 24
+  special          = true
+  override_special = "!@#%^&*"
+  keepers          = { service = "ssp-bind" }
+  lifecycle { prevent_destroy = true }
+}
+
+# Token keyphrase for SSP ($keyphrase). Alnum only: it is embedded in PHP and
+# must never collide with the nowdoc terminator. index.php raises "nokeyphrase"
+# if this is empty/"secret" while any crypt flag is on.
+resource "random_password" "ssp_keyphrase" {
+  count   = var.deploy_ssp ? 1 : 0
+  length  = 32
+  special = false
+  keepers = { service = "ssp-keyphrase" }
+  lifecycle { prevent_destroy = true }
+}
+
+# The job reads this at secret/data/ssp/service-account via the "ssp" policy.
+# ssp_bind_dn is the EFFECTIVE-realm DN (cifr during the parallel run), so the
+# secret matches whatever realm the portal actually binds.
+resource "vault_kv_secret_v2" "ssp_service_account" {
+  count = var.deploy_ssp ? 1 : 0
+  mount = vault_mount.secret.path
+  name  = "ssp/service-account"
+  data_json = jsonencode({
+    ssp_bind_password = random_password.ssp_bind[0].result
+    ssp_bind_dn       = local.ssp_bind_dn
+    keyphrase         = random_password.ssp_keyphrase[0].result
+  })
+  lifecycle { prevent_destroy = true }
+}
+
+# Create the read-only ssp-bind account via samba-tool.
+#
+# TOLERANT by design: it looks for a Samba DC container ON nomad01. In a clean
+# single-realm deploy the DC runs there and the account is created. During the
+# iotvf->cifr parallel run the live DCs run elsewhere (samba-cifr on
+# nomad02/03) and nomad01 has no samba container — so this exits 0 with an
+# operator note rather than failing the apply, and the account is created
+# out-of-band on the live DCs (where the Vault bind password is then set to
+# match). This mirrors the existing ad_service_accounts shape but must not hard-
+# fail here, because that resource only stays green by never re-running.
+resource "null_resource" "ssp_bind_account" {
+  count      = var.deploy_samba_ad && var.deploy_ssp ? 1 : 0
+  depends_on = [vault_kv_secret_v2.ssp_service_account]
+
+  triggers = {
+    ssp_bind_pw = random_password.ssp_bind[0].result
+    base_dn     = local.ssp_base_dn
+  }
+
+  connection {
+    type        = "ssh"
+    host        = local.nomad01_ip
+    user        = "labadmin"
+    private_key = file(var.ssh_admin_private_key_file)
+  }
+
+  provisioner "remote-exec" {
+    inline = [
+      <<-EOT
+      set -e
+      CONTAINER=""
+      for i in $(seq 1 6); do
+        CONTAINER=$(docker ps --format '{{.ID}} {{.Names}}' | grep -E 'samba' | head -1 | awk '{print $1}')
+        if [ -n "$CONTAINER" ] && docker exec "$CONTAINER" samba-tool domain level show >/dev/null 2>&1; then
+          break
+        fi
+        CONTAINER=""
+        sleep 5
+      done
+
+      if [ -z "$CONTAINER" ]; then
+        echo '[!] No Samba DC container on nomad01 (expected during the parallel-run'
+        echo '    migration — live DCs are elsewhere). Skipping codified creation.'
+        echo '    ACTION: create ssp-bind on the live DCs and set its password to'
+        echo '    secret/data/ssp/service-account.ssp_bind_password.'
+        exit 0
+      fi
+
+      echo '[+] Creating read-only ssp-bind account...'
+      if ! docker exec $CONTAINER samba-tool user show ssp-bind >/dev/null 2>&1; then
+        docker exec $CONTAINER samba-tool user create ssp-bind '${random_password.ssp_bind[0].result}' \
+          --given-name="SSP" --surname="Bind" \
+          --description="Read-only LDAP bind for the self-service-password portal" \
+          --use-username-as-cn
+        docker exec $CONTAINER samba-tool user setexpiry ssp-bind --noexpiry
+      else
+        echo '    Account already exists, updating password...'
+        docker exec $CONTAINER samba-tool user setpassword ssp-bind --newpassword='${random_password.ssp_bind[0].result}'
+        docker exec $CONTAINER samba-tool user setexpiry ssp-bind --noexpiry
+      fi
+      echo '[+] ssp-bind configured (read-only; no dsacl delegation needed)'
+      EOT
+    ]
+  }
+}

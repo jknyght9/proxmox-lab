@@ -16,7 +16,20 @@ resource "vault_pki_secret_backend_cert" "vault_listener" {
   # against their own configured server name.
   alt_names = concat(
     [for name, _ in var.nomad_node_ips : "${name}.${var.dns_postfix}"],
-    ["localhost", "vault"]
+    ["localhost", "vault"],
+    # Transition SANs for a dns_postfix cutover. The Vault job's
+    # leader_tls_servername (L1) is "vault.<dns_postfix>", so when dns_postfix
+    # flips, the raft peers must still validate each other THROUGH the rolling
+    # redeploy — a node already redeployed presents/expects the new name while
+    # its peers still use the old one. Carrying the old domain's names here
+    # makes the listener cert match BOTH names until every node is redeployed.
+    # Set back to [] and reissue to drop the old names once the cutover is done.
+    flatten([
+      for d in var.vault_cert_transition_domains : concat(
+        ["vault.${d}"],
+        [for name, _ in var.nomad_node_ips : "${name}.${d}"]
+      )
+    ])
   )
   ip_sans = concat(
     [for _, ip in var.nomad_node_ips : ip],

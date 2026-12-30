@@ -8,12 +8,14 @@
 # Access control (codified as Authentik group PolicyBindings — see the gate_app
 # helper + the gating loop near the end of this script):
 # - Admin-only (var.sso_admin_groups): Pi-hole, Traefik, Nomad, Vault, SAMADCON,
-#   UniFi DNS, UniFi
-# - Admin + user (var.sso_admin_groups + var.sso_user_groups): Netbox, Pulse,
-#   Forgejo, Kaneo, Kasm, Documentation, Uptime Kuma, Microsoft 365 tiles.
-#   In-app role split is per app (Netbox superuser vs read-only, Pulse
-#   groupRoleMappings, Forgejo --admin-group); Kasm's split is in Kasm's LDAP
-#   config and Kaneo's is manual (email-only linking).
+#   UniFi DNS, UniFi, Netbox, Pulse, Kaneo. (Netbox + Pulse are admin/monitoring
+#   tools; Kaneo belongs to a separate project and sets its own access later.)
+# - Admin + user (var.sso_admin_groups + var.sso_user_groups): Forgejo, Kasm,
+#   Documentation, Uptime Kuma, SSP, OctoPrint (when enabled), Microsoft 365
+#   tiles. In-app role split is per app (Forgejo --admin-group); Kasm's split is
+#   in Kasm's LDAP config. SSP is a proxy-provider tile left intentionally NOT
+#   behind the authentik@file middleware — users reset passwords while logged
+#   out, so it's discoverable but never SSO-gated.
 #
 # Nothing is left ungated: an application with no group binding is visible to
 # EVERY authenticated user, which made the dashboard show Documentation, Uptime
@@ -35,6 +37,9 @@ resource "null_resource" "authentik_apps" {
     deploy_pulse     = var.deploy_pulse
     deploy_forgejo   = var.deploy_forgejo
     deploy_kaneo     = var.deploy_kaneo
+    deploy_ssp       = var.deploy_ssp
+    octoprint_tile   = var.enable_octoprint_tile
+    octoprint_url    = var.octoprint_url
     # re-run the gating loop when the role groups change
     sso_admin_groups = join(",", var.sso_admin_groups)
     sso_user_groups  = join(",", var.sso_user_groups)
@@ -278,6 +283,25 @@ resource "null_resource" "authentik_apps" {
       PROXY_PKS="$PROXY_PKS,$SAMADCON_PK"
       %{endif}
 
+      %{if var.deploy_ssp}
+      echo '[+] SSP (Self-Service Password)...'
+      # Proxy provider + application so the portal shows as a dashboard tile for
+      # Lab-Users/Lab-Admins. The SSP Traefik router intentionally carries NO
+      # authentik@file middleware (users reset passwords while logged OUT — see
+      # ssp.nomad.hcl.tpl), so registering the provider in the embedded outpost
+      # is INERT for enforcement until that middleware is added. Net effect:
+      # visible, NOT behind SSO. To gate later, add the middleware tag — the
+      # provider is already here. Icon: Lucide key (dashboard-icons has no SSP).
+      SSP_ICON="https://cdn.jsdelivr.net/npm/lucide-static/icons/key-round.svg"
+      SSP_PK=$(create_or_get "providers/proxy" "name" "SSP" \
+        "{\"name\":\"SSP\",\"authorization_flow\":\"$AUTHZ_FLOW\",\"invalidation_flow\":\"$INVAL_FLOW\",\"mode\":\"forward_single\",\"external_host\":\"https://passwd.${var.dns_postfix}\"}")
+      create_or_get "core/applications" "slug" "ssp" \
+        "{\"name\":\"Self-Service Password\",\"slug\":\"ssp\",\"provider\":$SSP_PK,\"group\":\"Lab\",\"meta_launch_url\":\"https://passwd.${var.dns_postfix}/\",\"open_in_new_tab\":true,\"meta_icon\":\"$SSP_ICON\",\"policy_engine_mode\":\"any\"}" > /dev/null
+      curl -sk -X PATCH -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+        "$API/core/applications/ssp/" -d "{\"meta_icon\":\"$SSP_ICON\"}" > /dev/null
+      PROXY_PKS="$PROXY_PKS,$SSP_PK"
+      %{endif}
+
       %{if var.deploy_netbox}
       echo '[+] Netbox OIDC provider...'
       # Netbox uses native OIDC (not proxy) — create OAuth2 provider
@@ -417,6 +441,14 @@ resource "null_resource" "authentik_apps" {
       create_or_get "core/applications" "slug" "kasm" \
         "{\"name\":\"Kasm Workspaces\",\"slug\":\"kasm\",\"group\":\"Lab\",\"meta_launch_url\":\"https://kasm.${var.dns_postfix}/\",\"open_in_new_tab\":true,\"meta_icon\":\"$ICON/svg/kasm-workspaces.svg\",\"policy_engine_mode\":\"any\"}" > /dev/null
 
+      %{if var.enable_octoprint_tile}
+      # --- OctoPrint (launch URL only — site-local device, its own auth; NOT
+      #     deployed by this repo). URL defaults to octoprint.<dns_postfix>. ---
+      echo '[+] OctoPrint...'
+      create_or_get "core/applications" "slug" "octoprint" \
+        "{\"name\":\"OctoPrint\",\"slug\":\"octoprint\",\"group\":\"Lab\",\"meta_launch_url\":\"${var.octoprint_url != "" ? var.octoprint_url : "https://octoprint.${var.dns_postfix}"}\",\"open_in_new_tab\":true,\"meta_icon\":\"$ICON/svg/octoprint.svg\",\"policy_engine_mode\":\"any\"}" > /dev/null
+      %{endif}
+
       # --- UniFi (launcher tile → UniFi Site Manager cloud; admin-only) ---
       # No provider — auth is UniFi's own cloud (unifi.ui.com); this is a
       # dashboard bookmark whose visibility the gating loop restricts to admins.
@@ -549,6 +581,28 @@ resource "null_resource" "authentik_apps" {
       set -e
       %{endif}
 
+      # Wait for ${var.authentik_subdomain}.${var.dns_postfix} to serve a
+      # publicly-trusted cert before configuring Vault OIDC. On a first ACME
+      # issuance Traefik obtains the cert asynchronously (DNS-01 + a propagation
+      # delay), which can lag this provisioner by a few minutes. Vault validates
+      # the discovery URL at config time against its system trust (public roots),
+      # so configuring it while Traefik still serves the untrusted default cert
+      # fails the apply with "error checking oidc discovery URL". Poll WITHOUT -k
+      # (we want the public-trust check to be the gate) until the discovery
+      # document verifies, up to ~6 minutes; then proceed. If it never becomes
+      # trusted (e.g. ACME is disabled and the internal cert is in play), fall
+      # through and let the config write below fail loudly with the real reason.
+      OIDC_DISCO="https://${var.authentik_subdomain}.${var.dns_postfix}/application/o/vault/.well-known/openid-configuration"
+      echo "[*] Waiting for a trusted TLS cert on ${var.authentik_subdomain}.${var.dns_postfix}..."
+      i=0
+      while [ $i -lt 72 ]; do
+        if curl -sf --max-time 5 "$OIDC_DISCO" >/dev/null 2>&1; then
+          echo "[+] Discovery endpoint reachable with a trusted cert."
+          break
+        fi
+        i=$((i + 1)); sleep 5
+      done
+
       # --- Configure Vault OIDC auth backend ---
       echo '[+] Configuring Vault OIDC SSO...'
       VAULT_OIDC_SECRET=$(curl -sk -H "Authorization: Bearer $TOKEN" "$API/providers/oauth2/" | \
@@ -640,10 +694,10 @@ resource "null_resource" "authentik_apps" {
       # Membership first: gating an app the local superuser cannot match locks
       # akadmin out of its own dashboard.
       join_group akadmin ${join(" ", var.sso_admin_groups)}
-      for app in pihole traefik nomad vault samadcon unifi-dns unifi; do
+      for app in pihole traefik nomad vault samadcon unifi-dns unifi netbox pulse kaneo; do
         gate_app "$app" ${join(" ", var.sso_admin_groups)}
       done
-      for app in netbox pulse forgejo kaneo kasm docs uptime-kuma teams outlook m365 sharepoint; do
+      for app in forgejo kasm docs uptime-kuma ssp octoprint teams outlook m365 sharepoint; do
         gate_app "$app" ${join(" ", var.sso_admin_groups)} ${join(" ", var.sso_user_groups)}
       done
       set -e

@@ -145,7 +145,25 @@ function writeServicesTfvars() {
   if declare -f _labResolverTarget >/dev/null 2>&1; then
     DNS_SERVER_IP=$(_labResolverTarget 2>/dev/null | cut -d'|' -f1)
   fi
-  if [ -z "$DNS_SERVER_IP" ]; then
+  if [ -z "$DNS_SERVER_IP" ] || [ "$DNS_SERVER_IP" = "null" ]; then
+    # Standalone run: _labResolverTarget() (setup.sh) isn't sourced here, so apply
+    # the same rule inline rather than fall straight through to dns_primary_ipv4 —
+    # which is always the Pi-hole VIP (BASE.4) and answers nothing under
+    # dns_backend=unifi, where no Pi-hole LXC is deployed. Follow whatever DNS
+    # provider the operator configured.
+    local DNS_BACKEND_CHOICE
+    DNS_BACKEND_CHOICE=$(yq -r '.dns_backend // "pihole"' "${SCRIPT_DIR}/bootstrap.yml" 2>/dev/null \
+                         | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+    if [ "$DNS_BACKEND_CHOICE" = "unifi" ]; then
+      # Records live on UniFi (network DNS) — explicit network.dns wins, else the
+      # gateway, which is where the controller serves them.
+      DNS_SERVER_IP=$(yq -r '.network.dns // ""' "${SCRIPT_DIR}/bootstrap.yml" 2>/dev/null)
+      [ -z "$DNS_SERVER_IP" ] || [ "$DNS_SERVER_IP" = "null" ] && \
+        DNS_SERVER_IP=$(yq -r '.network.gateway // ""' "${SCRIPT_DIR}/bootstrap.yml" 2>/dev/null)
+    fi
+  fi
+  if [ -z "$DNS_SERVER_IP" ] || [ "$DNS_SERVER_IP" = "null" ]; then
+    # Pi-hole backend (default) or last resort: the deployed Pi-hole VIP.
     DNS_SERVER_IP=$(sed -n 's/^dns_primary_ipv4.*=.*"\(.*\)"/\1/p' "${SCRIPT_DIR}/terraform/terraform.tfvars" 2>/dev/null || true)
   fi
 
@@ -204,6 +222,7 @@ function writeServicesTfvars() {
   local PREV_DEPLOY_FORGEJO PREV_DEPLOY_KANEO PREV_DEPLOY_FORGEJO_RUNNER
   local PREV_CFG_AUTH PREV_CFG_NETBOX PREV_NETBOX_TOKEN PREV_DNS_BACKENDS
   local PREV_PULSE_PVE_HOST PREV_SSO_ADMIN_GROUPS PREV_SSO_USER_GROUPS
+  local PREV_ENABLE_OCTOPRINT_TILE PREV_OCTOPRINT_URL
   # deploy_traefik / deploy_dns_records default to true on first deploy
   # (Traefik is mandatory for the lab to work; DNS records are written
   # immediately so the cluster is reachable). After that, never let them
@@ -213,6 +232,7 @@ function writeServicesTfvars() {
   PREV_DEPLOY_AUTHENTIK=$(_preserve_bool "deploy_authentik"   "false")
   PREV_DEPLOY_SAMBA_AD=$(_preserve_bool  "deploy_samba_ad"    "false")
   PREV_DEPLOY_SAMADCON=$(_preserve_bool  "deploy_samadcon"    "false")
+  PREV_DEPLOY_SSP=$(_preserve_bool       "deploy_ssp"         "false")
   PREV_DEPLOY_UPTIME_KUMA=$(_preserve_bool "deploy_uptime_kuma" "false")
   PREV_DEPLOY_NETBOX=$(_preserve_bool    "deploy_netbox"      "false")
   PREV_DEPLOY_TAILSCALE=$(_preserve_bool "deploy_tailscale"   "false")
@@ -240,6 +260,10 @@ function writeServicesTfvars() {
   PREV_CFG_AUTH=$(_preserve_bool         "configure_authentik" "false")
   PREV_CFG_NETBOX=$(_preserve_bool       "configure_netbox"    "false")
   PREV_NETBOX_TOKEN=$(_preserve_str      "netbox_api_token"    "not-configured")
+  # OctoPrint dashboard tile toggle + URL (site-local device, not deployed here).
+  # Preserve or a regen hides the tile / resets a custom URL.
+  PREV_ENABLE_OCTOPRINT_TILE=$(_preserve_bool "enable_octoprint_tile" "false")
+  PREV_OCTOPRINT_URL=$(_preserve_str     "octoprint_url"       "")
   # Services-net Proxmox API endpoint Pulse uses to auto-add the cluster
   # (e.g. https://10.10.0.101:8006). Operator-set; preserved across regen.
   PREV_PULSE_PVE_HOST=$(_preserve_str    "pulse_pve_host"      "")
@@ -321,6 +345,7 @@ deploy_dns_records = ${PREV_DEPLOY_DNS_RECORDS}
 deploy_authentik   = ${PREV_DEPLOY_AUTHENTIK}
 deploy_samba_ad    = ${PREV_DEPLOY_SAMBA_AD}
 deploy_samadcon    = ${PREV_DEPLOY_SAMADCON}
+deploy_ssp         = ${PREV_DEPLOY_SSP}
 deploy_uptime_kuma = ${PREV_DEPLOY_UPTIME_KUMA}
 deploy_netbox      = ${PREV_DEPLOY_NETBOX}
 deploy_tailscale   = ${PREV_DEPLOY_TAILSCALE}
@@ -330,6 +355,10 @@ deploy_pulse       = ${PREV_DEPLOY_PULSE}
 deploy_forgejo     = ${PREV_DEPLOY_FORGEJO}
 deploy_kaneo       = ${PREV_DEPLOY_KANEO}
 deploy_forgejo_runner = ${PREV_DEPLOY_FORGEJO_RUNNER}
+
+# OctoPrint dashboard tile (bookmark only — not a deployed service)
+enable_octoprint_tile = ${PREV_ENABLE_OCTOPRINT_TILE}
+octoprint_url         = "${PREV_OCTOPRINT_URL}"
 
 # Services-net Proxmox endpoint Pulse auto-adds (empty = skip PVE auto-add)
 pulse_pve_host = "${PREV_PULSE_PVE_HOST}"
@@ -391,6 +420,10 @@ traefik_acme_dns_resolvers = "$(yq -r '.traefik_acme.dns_resolvers // "1.1.1.1:5
 traefik_acme_credentials = {
 $(yq -r '.traefik_acme.credentials // {} | to_entries | .[] | "  " + .key + " = \"" + (.value // "") + "\""' "${SCRIPT_DIR}/bootstrap.yml" 2>/dev/null || true)
 }
+# Alternative to the inline map above: set this true after placing the same
+# credentials at Vault's secret/traefik-acme by hand, so the token lives only
+# in Vault (never in this file or TF state).
+traefik_acme_credentials_in_vault = $(yq -r '.traefik_acme.credentials_in_vault // false' "${SCRIPT_DIR}/bootstrap.yml" 2>/dev/null || echo false)
 
 # Netbox periodic inventory sync (from bootstrap.yml — defaults to every 6h)
 netbox_sync_cron     = "$(yq -r '.netbox_sync_cron // "0 */6 * * *"' "${SCRIPT_DIR}/bootstrap.yml" 2>/dev/null || echo "0 */6 * * *")"

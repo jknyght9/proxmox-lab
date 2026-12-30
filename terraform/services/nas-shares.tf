@@ -58,6 +58,9 @@ locals {
     samadcon-tls  = { recordsize = "128K", description = "SAMADCON server certificate and key" }
     samadcon-data = { recordsize = "128K", description = "SAMADCON application + Samba client state" }
     samadcon-logs = { recordsize = "128K", description = "SAMADCON write audit trail (audit.jsonl)" }
+    # SSP: the rate-limit database (MUST persist — a reset reopens the online
+    # guessing window against AD) and the password-change audit log.
+    ssp-state = { recordsize = "128K", description = "SSP rate-limit DB + change audit log" }
   }
 
   # Look up the NAS that provides cluster_state by name in var.nas_servers.

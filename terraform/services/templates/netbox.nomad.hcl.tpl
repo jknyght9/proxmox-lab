@@ -150,7 +150,7 @@ EOH
       # Root CA cert pulled from Vault at template-render time. Replaces
       # the gluster /srv/gluster/nomad-data/certs:/certs:ro bind-mount.
       # Used by REQUESTS_CA_BUNDLE / SSL_CERT_FILE for OIDC discovery
-      # against auth.<domain>.
+      # against login.<domain>.
       template {
         data        = <<EOH
 {{ with secret "pki/cert/ca" }}{{ .Data.certificate }}{{ end }}

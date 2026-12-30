@@ -28,6 +28,7 @@ module "nomad" {
 
   dns_postfix      = var.dns_postfix
   dns_primary_ip   = var.dns_primary_ipv4
+  dns_resolver_ip  = var.dns_resolver_ipv4
   proxmox_endpoint = var.proxmox_endpoint
   proxmox_bridge   = var.network_interface_bridge
   node_ip_map      = local.node_ip_map

@@ -61,6 +61,16 @@ variable "dns_primary_ip" {
   description = "Primary DNS server IP (Pi-hole). If empty, uses DHCP-provided DNS."
 }
 
+variable "dns_resolver_ip" {
+  type        = string
+  default     = ""
+  description = <<-EOT
+    Resolver the VMs point at post-boot, following dns_backend (Pi-hole VIP, or
+    network.dns/gateway for unifi). Empty falls back to dns_primary_ip so the
+    behaviour is unchanged for callers that don't set it.
+  EOT
+}
+
 variable "vm_storage" {
   type        = string
   description = "Storage for VM disks (should match template storage)"
