@@ -240,6 +240,9 @@ EOF
   # Remove the managed backup job before the guests it targets disappear,
   # so the cluster is not left with a schedule pointing at an empty pool.
   removeBackupJob "$PROXMOX_HOST" 2>/dev/null || true
+  # Drop the PVE-side PBS storage definition too (datastore + backups + the
+  # escrowed encryption key are left intact, so it can be re-registered later).
+  removePbsStorage "$PROXMOX_HOST" 2>/dev/null || true
   # The pool outlives the guests, and Step 8 wipes the state that knows
   # about it — leaving it would fail the next apply with "pool already exists".
   removeResourcePool "$PROXMOX_HOST" 2>/dev/null || true

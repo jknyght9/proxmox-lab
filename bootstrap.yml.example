@@ -199,24 +199,41 @@ dns_suffix: "mylab.lan"        # Domain suffix for all services
 
 # resource_pool: "proxmox-lab"
 
-# pve_backup creates a cluster backup job scoped to that pool. This is the
-# Proxmox-level backup of VM and LXC *images* — distinct from:
+# pve_backup creates cluster backup jobs that snapshot VM/LXC *images* to a
+# backup storage. This is distinct from:
 #   - storage.snapshots above, which is ZFS snapshots of Nomad service state
 #     on the NAS, and
 #   - the deprecated `backup:` block further down, which was the old Nomad
 #     tar+pg_dump job and is ignored.
 #
+# WHAT TO BACK UP — two ways:
+#   - pools: a list of Proxmox resource pools. A PVE backup job targets a single
+#     pool, so each entry becomes its own managed job, and membership is dynamic
+#     (whatever is in the pool at run time). Add/remove a pool here to create or
+#     tear down its job on the next deploy. This is the usual choice: back up
+#     operator-defined pools like "critical-infrastructure" or a course pool.
+#   - resource_pool (above): if pools is omitted, the single resource_pool is
+#     used instead (the project's own deploy pool).
+#
 # storage is any PVE storage with content=backup — a PBS datastore (dedup,
 # incremental, verifiable) or a plain NFS/CIFS share (full copies every run).
+# For a PBS datastore the server address, API token and TLS fingerprint are NOT
+# put here — they live in Vault at secret/pbs and the deploy registers the PVE
+# storage ("storage" below) from them. See lib/proxmox/pbsStorage.sh.
 #
 # schedule is a systemd calendar event: "03:00" or "sat 02:00" or
 # "*-*-* 03:00:00". NOT "daily 03:00" — that is rejected as invalid.
 #
+# encryption (PBS only): true turns on PBS client-side encryption. PVE generates
+# the key at /etc/pve/priv/storage/<storage>.enc and the deploy escrows a copy
+# to Vault secret/pbs (field encryption_key) — if that key is lost the backups
+# are unrecoverable. The key is never regenerated once it exists.
+#
 # retention is optional. Omit it and the storage's own policy applies, which is
 # what you want with PBS (its prune job already owns retention). Set keep_* to
-# have the job carry its own prune-backups policy instead.
+# have the jobs carry their own prune-backups policy instead.
 #
-# Setting enabled: false removes a job this project previously created, so
+# Setting enabled: false removes every job this project previously created, so
 # turning it off actually stops backups rather than orphaning a schedule.
 
 # pve_backup:
@@ -224,6 +241,10 @@ dns_suffix: "mylab.lan"        # Domain suffix for all services
 #   storage: "pbs-main"          # PVE storage id with content=backup
 #   schedule: "03:00"            # systemd calendar event
 #   mode: "snapshot"             # snapshot | suspend | stop
+#   encryption: true             # PBS client-side encryption (key escrowed to Vault)
+#   pools:                       # one managed job per pool
+#     - critical-infrastructure
+#     - my-course-pool
 #   retention:                   # optional — omit to inherit the storage policy
 #     keep_daily: 7
 #     keep_weekly: 4
