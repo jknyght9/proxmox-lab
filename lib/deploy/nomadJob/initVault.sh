@@ -222,6 +222,7 @@ function writeServicesTfvars() {
   local PREV_DEPLOY_FORGEJO PREV_DEPLOY_KANEO PREV_DEPLOY_FORGEJO_RUNNER
   local PREV_CFG_AUTH PREV_CFG_NETBOX PREV_NETBOX_TOKEN PREV_DNS_BACKENDS
   local PREV_PULSE_PVE_HOST PREV_SSO_ADMIN_GROUPS PREV_SSO_USER_GROUPS
+  local PREV_ENABLE_OCTOPRINT_TILE PREV_OCTOPRINT_URL
   # deploy_traefik / deploy_dns_records default to true on first deploy
   # (Traefik is mandatory for the lab to work; DNS records are written
   # immediately so the cluster is reachable). After that, never let them
@@ -259,6 +260,10 @@ function writeServicesTfvars() {
   PREV_CFG_AUTH=$(_preserve_bool         "configure_authentik" "false")
   PREV_CFG_NETBOX=$(_preserve_bool       "configure_netbox"    "false")
   PREV_NETBOX_TOKEN=$(_preserve_str      "netbox_api_token"    "not-configured")
+  # OctoPrint dashboard tile toggle + URL (site-local device, not deployed here).
+  # Preserve or a regen hides the tile / resets a custom URL.
+  PREV_ENABLE_OCTOPRINT_TILE=$(_preserve_bool "enable_octoprint_tile" "false")
+  PREV_OCTOPRINT_URL=$(_preserve_str     "octoprint_url"       "")
   # Services-net Proxmox API endpoint Pulse uses to auto-add the cluster
   # (e.g. https://10.10.0.101:8006). Operator-set; preserved across regen.
   PREV_PULSE_PVE_HOST=$(_preserve_str    "pulse_pve_host"      "")
@@ -350,6 +355,10 @@ deploy_pulse       = ${PREV_DEPLOY_PULSE}
 deploy_forgejo     = ${PREV_DEPLOY_FORGEJO}
 deploy_kaneo       = ${PREV_DEPLOY_KANEO}
 deploy_forgejo_runner = ${PREV_DEPLOY_FORGEJO_RUNNER}
+
+# OctoPrint dashboard tile (bookmark only — not a deployed service)
+enable_octoprint_tile = ${PREV_ENABLE_OCTOPRINT_TILE}
+octoprint_url         = "${PREV_OCTOPRINT_URL}"
 
 # Services-net Proxmox endpoint Pulse auto-adds (empty = skip PVE auto-add)
 pulse_pve_host = "${PREV_PULSE_PVE_HOST}"

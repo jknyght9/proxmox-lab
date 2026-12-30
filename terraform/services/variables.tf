@@ -182,6 +182,22 @@ variable "ssp_image" {
   default     = "ltbproject/self-service-password:1.8.2"
 }
 
+# OctoPrint is NOT a service this repo deploys — it's a site-local device. These
+# two vars only add a launcher tile + Lab-Users/Lab-Admins gating on the
+# Authentik dashboard, and default OFF so the repo stays site-agnostic (no dead
+# tile on deployments that have no OctoPrint).
+variable "enable_octoprint_tile" {
+  type        = bool
+  description = "Show an OctoPrint launcher tile on the Authentik dashboard (bookmark only; no SSO, no deployment)."
+  default     = false
+}
+
+variable "octoprint_url" {
+  type        = string
+  description = "Launch URL for the OctoPrint tile when enable_octoprint_tile is true. Empty => https://octoprint.<dns_postfix>."
+  default     = ""
+}
+
 variable "deploy_netbox" {
   type        = bool
   description = "Deploy Netbox inventory management"
