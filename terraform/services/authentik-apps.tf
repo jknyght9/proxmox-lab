@@ -556,7 +556,22 @@ resource "null_resource" "authentik_apps" {
       # escaped"). We only read .pk/.managed here, so dropping control chars
       # (including insignificant structural whitespace) is safe.
       LDAP_MAPS=$(curl -sk -H "Authorization: Bearer $TOKEN" "$API/propertymappings/all/?page_size=200" | tr -d '\000-\037')
-      LDAP_USER_PKS=$(echo "$LDAP_MAPS" | jq -c '[.results[] | select((.managed // "") | test("goauthentik.io/sources/ldap/(default-|ms-)")) | .pk]')
+
+      # User display name: AD's managed default-name maps Authentik `name` from
+      # LDAP `name` (= the RDN/cn = the username), so every OIDC app shows the
+      # username as the display name (seen on Documenso signatures as e.g.
+      # "jacob.stauffer"). Create a custom source mapping that prefers
+      # displayName and falls back to cn, and use it in place of default-name
+      # for USERS only. Groups keep default-name (a group's cn IS its name).
+      # Side effect by design: .adm accounts have displayName "Admin <Surname>".
+      NAME_MAP_PK=$(echo "$LDAP_MAPS" | jq -r '[.results[] | select(.name == "AD displayName to name")][0].pk // empty')
+      if [ -z "$NAME_MAP_PK" ]; then
+        NAME_MAP_PK=$(curl -sk -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -X POST "$API/propertymappings/source/ldap/" -d "$(jq -nc '{name:"AD displayName to name",expression:"return {\"name\": ldap.get(\"displayName\") or ldap.get(\"name\")}"}')" | tr -d '\000-\037' | jq -r '.pk // empty')
+      fi
+
+      # User mappings = AD preset (default-*/ms-*) MINUS default-name, PLUS the
+      # custom displayName mapping (last so it wins if order ever mattered).
+      LDAP_USER_PKS=$(echo "$LDAP_MAPS" | jq -c --arg nm "$NAME_MAP_PK" '[(.results[] | select(((.managed // "") | test("goauthentik.io/sources/ldap/(default-|ms-)")) and ((.managed // "") != "goauthentik.io/sources/ldap/default-name")) | .pk)] + (if $nm != "" then [$nm] else [] end)')
       LDAP_GROUP_PKS=$(echo "$LDAP_MAPS" | jq -c '[.results[] | select((.managed // "") == "goauthentik.io/sources/ldap/default-name") | .pk]')
 
       # Optional bind password (preserve the live one when absent in Vault).
