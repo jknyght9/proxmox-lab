@@ -8,8 +8,14 @@ resource "vault_policy" "nomad_server" {
   policy = file("${path.module}/../../nomad/vault-policies/nomad-server.hcl")
 }
 
-# oidc-admin policy is created via authentik_apps null_resource (not Terraform)
-# because the OIDC auth backend setup depends on Authentik being running first.
+# Vault human-auth RBAC (the vault-admins policy, the groups-claim OIDC role, and
+# the external identity groups that map var.sso_admin_groups -> vault-admins) is
+# created in authentik_apps's null_resource, NOT here, because it depends on the
+# Authentik OIDC provider + groups scope mapping existing first. See the
+# "Configure Vault OIDC auth backend" block in authentik-apps.tf. (The legacy
+# blanket "oidc-admin" policy — path "*" sudo for every login — was retired there;
+# admin is now group-gated.) Per-project secret/projects/<name>/* RBAC is owned by
+# lab-templates' project-bootstrap, not this repo.
 
 resource "vault_policy" "authentik" {
   count  = var.deploy_authentik ? 1 : 0
