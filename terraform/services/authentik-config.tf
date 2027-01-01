@@ -44,10 +44,20 @@ resource "null_resource" "authentik_ad_sync" {
       if [ -n "$EXISTING" ]; then
         echo "[+] AD LDAP source already exists (pk=$EXISTING)"
       else
-        # Get AD property mapping PKs (ms-* and default, not OpenLDAP)
+        # Get AD property mapping PKs (ms-* and default, not OpenLDAP). For
+        # USERS, swap the managed default-name (which maps name<-cn=username)
+        # for a custom mapping that prefers displayName and falls back to cn,
+        # so apps show the full name rather than the username. Groups keep
+        # default-name below (a group's cn IS its name).
+        NAME_MAP_PK=$(curl -sk -H "Authorization: Bearer $TOKEN" \
+          "$API/propertymappings/source/ldap/" \
+          | jq -r '[.results[] | select(.name == "AD displayName to name")][0].pk // empty')
+        if [ -z "$NAME_MAP_PK" ]; then
+          NAME_MAP_PK=$(curl -sk -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -X POST "$API/propertymappings/source/ldap/" -d "$(jq -nc '{name:"AD displayName to name",expression:"return {\"name\": ldap.get(\"displayName\") or ldap.get(\"name\")}"}')" | jq -r '.pk // empty')
+        fi
         USER_MAPPINGS=$(curl -sk -H "Authorization: Bearer $TOKEN" \
           "$API/propertymappings/source/ldap/" \
-          | jq -c '[.results[] | select(.managed | test("ms-|default-")) | .pk]')
+          | jq -c --arg nm "$NAME_MAP_PK" '[(.results[] | select((.managed != null) and (.managed | test("ms-|default-")) and (.managed != "goauthentik.io/sources/ldap/default-name")) | .pk)] + (if $nm != "" then [$nm] else [] end)')
         # Groups get ONLY the name mapping. The broader "default-" match also
         # pulled in default-dn-path ("DN to User Path"), which injects a `path`
         # kwarg the Group model rejects -> every group failed with

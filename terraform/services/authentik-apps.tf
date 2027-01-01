@@ -29,17 +29,17 @@ resource "null_resource" "authentik_apps" {
   depends_on = [nomad_job.authentik]
 
   triggers = {
-    dns_postfix      = var.dns_postfix
-    deploy_uptime    = var.deploy_uptime_kuma
-    deploy_samadcon  = var.deploy_samadcon
-    deploy_netbox    = var.deploy_netbox
-    dns_backends     = join(",", var.dns_backends)
-    deploy_pulse     = var.deploy_pulse
-    deploy_forgejo   = var.deploy_forgejo
-    deploy_kaneo     = var.deploy_kaneo
-    deploy_ssp       = var.deploy_ssp
-    octoprint_tile   = var.enable_octoprint_tile
-    octoprint_url    = var.octoprint_url
+    dns_postfix     = var.dns_postfix
+    deploy_uptime   = var.deploy_uptime_kuma
+    deploy_samadcon = var.deploy_samadcon
+    deploy_netbox   = var.deploy_netbox
+    dns_backends    = join(",", var.dns_backends)
+    deploy_pulse    = var.deploy_pulse
+    deploy_forgejo  = var.deploy_forgejo
+    deploy_kaneo    = var.deploy_kaneo
+    deploy_ssp      = var.deploy_ssp
+    octoprint_tile  = var.enable_octoprint_tile
+    octoprint_url   = var.octoprint_url
     # re-run the gating loop when the role groups change
     sso_admin_groups = join(",", var.sso_admin_groups)
     sso_user_groups  = join(",", var.sso_user_groups)
@@ -556,7 +556,22 @@ resource "null_resource" "authentik_apps" {
       # escaped"). We only read .pk/.managed here, so dropping control chars
       # (including insignificant structural whitespace) is safe.
       LDAP_MAPS=$(curl -sk -H "Authorization: Bearer $TOKEN" "$API/propertymappings/all/?page_size=200" | tr -d '\000-\037')
-      LDAP_USER_PKS=$(echo "$LDAP_MAPS" | jq -c '[.results[] | select((.managed // "") | test("goauthentik.io/sources/ldap/(default-|ms-)")) | .pk]')
+
+      # User display name: AD's managed default-name maps Authentik `name` from
+      # LDAP `name` (= the RDN/cn = the username), so every OIDC app shows the
+      # username as the display name (seen on Documenso signatures as e.g.
+      # "jacob.stauffer"). Create a custom source mapping that prefers
+      # displayName and falls back to cn, and use it in place of default-name
+      # for USERS only. Groups keep default-name (a group's cn IS its name).
+      # Side effect by design: .adm accounts have displayName "Admin <Surname>".
+      NAME_MAP_PK=$(echo "$LDAP_MAPS" | jq -r '[.results[] | select(.name == "AD displayName to name")][0].pk // empty')
+      if [ -z "$NAME_MAP_PK" ]; then
+        NAME_MAP_PK=$(curl -sk -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -X POST "$API/propertymappings/source/ldap/" -d "$(jq -nc '{name:"AD displayName to name",expression:"return {\"name\": ldap.get(\"displayName\") or ldap.get(\"name\")}"}')" | tr -d '\000-\037' | jq -r '.pk // empty')
+      fi
+
+      # User mappings = AD preset (default-*/ms-*) MINUS default-name, PLUS the
+      # custom displayName mapping (last so it wins if order ever mattered).
+      LDAP_USER_PKS=$(echo "$LDAP_MAPS" | jq -c --arg nm "$NAME_MAP_PK" '[(.results[] | select(((.managed // "") | test("goauthentik.io/sources/ldap/(default-|ms-)")) and ((.managed // "") != "goauthentik.io/sources/ldap/default-name")) | .pk)] + (if $nm != "" then [$nm] else [] end)')
       LDAP_GROUP_PKS=$(echo "$LDAP_MAPS" | jq -c '[.results[] | select((.managed // "") == "goauthentik.io/sources/ldap/default-name") | .pk]')
 
       # Optional bind password (preserve the live one when absent in Vault).
@@ -653,7 +668,17 @@ resource "null_resource" "authentik_apps" {
         esac
         rm -f /tmp/oidc-cfg.out
 
-        # Create default OIDC role
+        # Create default OIDC role.
+        #
+        # token_policies is ["default"] ONLY — NOT the old blanket "oidc-admin"
+        # (path "*" sudo), which made EVERY OIDC login a full Vault root. Admin
+        # is now granted by GROUP MEMBERSHIP: groups_claim carries the user's
+        # Authentik group names, and the external identity groups created below
+        # map each var.sso_admin_groups entry to the vault-admins policy. A login
+        # in no mapped group receives "default" only. (Per-PROJECT group RBAC —
+        # secret/projects/<name>/* read/write/admin — is owned by lab-templates'
+        # project-bootstrap, not here; it hangs its own aliases off this same
+        # oidc accessor.)
         OIDC_ROLE=$(jq -n \
           --arg dns "${var.dns_postfix}" \
           '{
@@ -663,21 +688,66 @@ resource "null_resource" "authentik_apps" {
               ("https://vault." + $dns + "/v1/auth/oidc/oidc/callback")
             ],
             user_claim: "preferred_username",
-            token_policies: ["default", "oidc-admin"],
+            groups_claim: "groups",
+            token_policies: ["default"],
             token_ttl: "1h",
             token_max_ttl: "24h",
-            oidc_scopes: ["openid", "profile", "email"]
+            oidc_scopes: ["openid", "profile", "email", "groups"]
           }')
         curl -sk -X POST -H "X-Vault-Token: ${var.vault_token}" -H "Content-Type: application/json" \
           "${var.vault_address}/v1/auth/oidc/role/default" \
           -d "$OIDC_ROLE" > /dev/null || true
 
-        # Create oidc-admin policy
+        # Admin policy (full access). Granted ONLY via the external identity
+        # groups below — never from the role.
         curl -sk -X PUT -H "X-Vault-Token: ${var.vault_token}" -H "Content-Type: application/json" \
-          "${var.vault_address}/v1/sys/policies/acl/oidc-admin" \
-          -d '{"policy":"path \"*\" { capabilities = [\"create\", \"read\", \"update\", \"delete\", \"list\", \"sudo\"] }"}' > /dev/null || true
+          "${var.vault_address}/v1/sys/policies/acl/vault-admins" \
+          -d '{"policy":"path \"*\" { capabilities = [\"create\", \"read\", \"update\", \"delete\", \"list\", \"patch\", \"sudo\"] }"}' > /dev/null || true
 
-        echo "    Vault OIDC configured (auth backend + role + policy)"
+        # Retire the legacy blanket grant. Once the role no longer lists it,
+        # nothing references oidc-admin, so remove it (best-effort, idempotent;
+        # 404 on a fresh deploy is fine).
+        curl -sk -X DELETE -H "X-Vault-Token: ${var.vault_token}" \
+          "${var.vault_address}/v1/sys/policies/acl/oidc-admin" > /dev/null 2>&1 || true
+
+        # Map each admin SSO group -> vault-admins via an EXTERNAL identity group
+        # aliased to the oidc mount accessor. The alias name MUST equal the
+        # Authentik group name the groups_claim emits, so the configured group
+        # names are used verbatim. Idempotent: reuse the group if it exists, and
+        # add the alias only when absent.
+        OIDC_ACCESSOR=$(curl -sk -H "X-Vault-Token: ${var.vault_token}" \
+          "${var.vault_address}/v1/sys/auth" | jq -r '."oidc/".accessor // empty')
+        SSO_ADMIN_GROUPS=$(cat <<'ADMINGROUPS'
+${join("\n", var.sso_admin_groups)}
+ADMINGROUPS
+)
+        echo "$SSO_ADMIN_GROUPS" | while IFS= read -r grp; do
+          [ -z "$grp" ] && continue
+          genc=$(printf '%s' "$grp" | jq -sRr @uri)
+          gid=$(curl -sk -H "X-Vault-Token: ${var.vault_token}" \
+            "${var.vault_address}/v1/identity/group/name/$genc" | jq -r '.data.id // empty')
+          if [ -z "$gid" ]; then
+            gid=$(curl -sk -X POST -H "X-Vault-Token: ${var.vault_token}" -H "Content-Type: application/json" \
+              "${var.vault_address}/v1/identity/group" \
+              -d "$(jq -nc --arg n "$grp" '{name:$n,type:"external",policies:["vault-admins"]}')" | jq -r '.data.id // empty')
+          else
+            curl -sk -X POST -H "X-Vault-Token: ${var.vault_token}" -H "Content-Type: application/json" \
+              "${var.vault_address}/v1/identity/group/name/$genc" \
+              -d '{"type":"external","policies":["vault-admins"]}' > /dev/null
+          fi
+          if [ -n "$gid" ] && [ -n "$OIDC_ACCESSOR" ]; then
+            has=$(curl -sk -H "X-Vault-Token: ${var.vault_token}" \
+              "${var.vault_address}/v1/identity/group/id/$gid" | jq -r '.data.alias.id // empty')
+            if [ -z "$has" ]; then
+              curl -sk -X POST -H "X-Vault-Token: ${var.vault_token}" -H "Content-Type: application/json" \
+                "${var.vault_address}/v1/identity/group-alias" \
+                -d "$(jq -nc --arg n "$grp" --arg a "$OIDC_ACCESSOR" --arg c "$gid" '{name:$n,mount_accessor:$a,canonical_id:$c}')" > /dev/null
+            fi
+            echo "    admin group '$grp' -> vault-admins (external, aliased)"
+          fi
+        done
+
+        echo "    Vault OIDC configured (auth backend + role + vault-admins + admin groups)"
       fi
 
       # --- Application access policies (group → application bindings) ----------
