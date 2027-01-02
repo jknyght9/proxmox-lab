@@ -246,6 +246,18 @@ job "samadcon" {
           port            = "https"
           interval        = "30s"
           timeout         = "5s"
+
+          # SAMADCON 0.6.38 can deadlock its single uvicorn worker on a failed
+          # LDAP/Kerberos auth call (upstream bug): the health endpoint then
+          # times out too and the console hangs on "Loading…" for everyone
+          # until a human restarts it. Until the upstream fix lands, let Nomad
+          # self-heal: after 3 consecutive failed checks (~90s) it restarts the
+          # task. grace covers the image's ~10s startup before checks count.
+          check_restart {
+            limit           = 3
+            grace           = "90s"
+            ignore_warnings = false
+          }
         }
       }
     }

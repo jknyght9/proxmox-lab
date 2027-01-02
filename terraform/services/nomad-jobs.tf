@@ -120,11 +120,25 @@ resource "nomad_job" "samadcon" {
     ad_realm_upper = upper(local.samadcon_realm_effective)
     ad_realm_lower = lower(local.samadcon_realm_effective)
 
-    # The DCs it talks to, and the resolvers it uses. IPs rather than names:
-    # the docs allow either and the DC's own name is read from its rootDSE,
-    # so this works even before a replica's host record has replicated.
+    # Two DIFFERENT things derived from the same effective DC list, and they
+    # must NOT be the same value:
+    #
+    # dc_hosts -> SAMADCON_DC_HOSTS, the LDAP endpoints. These must be the DC
+    # FQDNs (dc0N.<realm>), NOT IPs: SAMADCON's LDAPS fallback validates the
+    # DC certificate against the lab CA, and that cert's SAN is dc0N.<realm>
+    # with no IP SAN. Given IPs, the fallback can never validate, fails on
+    # every attempt, and a failed LDAP call deadlocks the single uvicorn
+    # worker (observed 2027-01-02: whole console hung on "Loading…"/504 until
+    # restarted). The DCs resolve these names through the resolver below, so
+    # this works even before a replica's host record has propagated widely.
+    # dc0N is by list index: entry 0 is dc01, entry 1 is dc02, matching how
+    # samba-ad provisions the DCs and what their certs are issued for.
+    #
+    # dns_servers -> the container's DNS resolver, which MUST be IPs (a
+    # resolver cannot be a hostname). The DCs serve the AD zone, so the FQDNs
+    # above resolve through them.
     # _effective honours the parallel-run override (var.samadcon_dc_hosts).
-    dc_hosts    = join(",", local.samadcon_dc_hosts_effective)
+    dc_hosts    = join(",", [for i, ip in local.samadcon_dc_hosts_effective : format("dc%02d.%s", i + 1, lower(local.samadcon_realm_effective))])
     dns_servers = join(", ", [for ip in local.samadcon_dc_hosts_effective : "\"${ip}\""])
 
     # Every Nomad node, because Traefik is a system job and any of them may
